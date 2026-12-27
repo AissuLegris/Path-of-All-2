@@ -45,11 +45,11 @@ TRADE_DATA_URL = TRADE_SITE + "/api/trade2/data/{kind}"
 TRADE_SEARCH_URL = TRADE_SITE + "/trade2/search/poe2/{league}"
 # Keep in step with the FastAPI app version in app/main.py (importing it here would be
 # circular); tests/test_trade.py fails when the two drift apart.
-APP_VERSION = "1.8.8"
+APP_VERSION = "2.0.0"
 # Shape required by GGG's developer docs: {name}/{version} (contact: {contact}).
 HEADERS = {
     "User-Agent": (
-        f"PathOfAssistant/{APP_VERSION} (contact: https://github.com/ariftahab/path-of-assistant/issues)"
+        f"PathOfAll2/{APP_VERSION} (contact: https://github.com/AissuLegris/Path-of-All-2/issues)"
     ),
     "Accept": "application/json",
 }
@@ -88,6 +88,14 @@ CATEGORY_ALIASES = {
     "mana flask": "flask.mana",
     "jewel": "jewel",
     "waystone": "map.waystone",
+}
+
+# LOCAL PATCH: categories - game item classes whose plural is not "+s" (Ctrl+C "Item Class: Staves")
+IRREGULAR_PLURALS = {
+    "staves": "staff",
+    "quarterstaves": "quarterstaff",
+    "warstaves": "warstaff",
+    "foci": "focus",
 }
 
 # Item properties the trade site exposes as numeric equipment filters.
@@ -688,8 +696,9 @@ def resolve_category(category: str, filters_data: list[dict[str, Any]]) -> str |
     for alias, cat in CATEGORY_ALIASES.items():
         if cat in official:
             options.setdefault(key(alias), cat)
-    for candidate in (wanted, wanted.rstrip("s")):
-        if candidate in options:
+    for candidate in (wanted, wanted.rstrip("s"), IRREGULAR_PLURALS.get(wanted, ""),
+                      wanted[:-2] if wanted.endswith("es") else ""):
+        if candidate and candidate in options:
             return options[candidate]
     return None
 

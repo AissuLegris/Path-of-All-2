@@ -331,7 +331,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "chat.analyzing": "Analyse en cours...",
     "chat.error_title": "Ce chat a rencontré un problème",
     "chat.error_body":
-      "Les longues conversations peuvent atteindre la limite de contexte. Démarrez un nouveau chat — votre build et votre mémoire sont conservés.",
+      "Le détail est ci-dessous. Si c'est une surcharge ou un quota, renvoie ta question dans un moment ; si la conversation est très longue, démarre un nouveau chat — ton build et ta mémoire sont conservés.",
     "chat.start_new": "Nouveau chat",
     "chat.send": "Envoyer",
     "chat.stop": "Arrêter",
@@ -759,22 +759,22 @@ const I18nContext = createContext<I18nContextValue>({
 });
 
 function readStoredLanguage(): UiLanguage {
-  if (typeof window === "undefined") return "en";
+  if (typeof window === "undefined") return "fr"; // LOCAL PATCH: French by default
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw && VALID_LANGS.has(raw)) return raw as UiLanguage;
   } catch {
     // ignore storage errors
   }
-  return "en";
+  return "fr";
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<UiLanguage>("en");
+  const [lang, setLangState] = useState<UiLanguage>("fr"); // LOCAL PATCH: French by default
 
   useEffect(() => {
     const stored = readStoredLanguage();
-    if (stored !== "en") setLangState(stored);
+    setLangState(stored);
 
     let cancelled = false;
     getAppSettings()
@@ -840,6 +840,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
 export function useI18n() {
   return useContext(I18nContext);
+}
+
+/** LOCAL PATCH: French version of the overlay texts. ``tr("English", "Français")`` picks the
+ *  French text when the interface language is French, the English one otherwise. */
+export function useTr() {
+  const { lang } = useContext(I18nContext);
+  return useCallback((en: string, fr: string) => (lang === "fr" ? fr : en), [lang]);
 }
 
 const nameCacheByLang = new Map<string, Map<string, string>>();

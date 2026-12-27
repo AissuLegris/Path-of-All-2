@@ -5,6 +5,12 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 CliProvider = Literal[
+    # SECURITY PATCH: "none" disables every AI CLI. The app stays deterministic and
+    # never spawns an agent; use the MCP server from Claude Desktop instead.
+    "none",
+    # LOCAL PATCH: native AI - chat APIs called by the app itself (no agent, no shell)
+    "gemini_api",
+    "local_api",
     "agy",
     "codex",
     "claude",
@@ -24,8 +30,9 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Local CLI runtime provider (agy | codex | claude | opencode | cursor | copilot | qwen | amp | goose)
-    cli_provider: CliProvider = "agy"
+    # Local CLI runtime provider (none | gemini_api | local_api | agy | codex | claude | opencode | cursor | copilot | qwen | amp | goose)
+    # SECURITY PATCH: default is "none" (no AI agent is ever launched).
+    cli_provider: CliProvider = "none"
     cli_timeout_seconds: int = 120
     # Optional second CLI used when the main one fails before answering (e.g. agy quota reached).
     # Same values as CLI_PROVIDER; leave blank to disable.
@@ -83,6 +90,17 @@ class Settings(BaseSettings):
     amp_deep_model: str = ""
 
     # Block Goose CLI configuration (empty = Goose default model)
+    # LOCAL PATCH: native AI (backend/app/native_ai.py)
+    # Gemini API: free key from https://aistudio.google.com/apikey ; empty model = newest "flash"
+    gemini_api_key: str = ""
+    gemini_api_model: str = ""
+    gemini_api_base: str = ""
+    gemini_reasoning_effort: str = "low"  # LOCAL PATCH: none | low | medium | high
+    # Local OpenAI-compatible server: llama.cpp llama-server (default :8080/v1), Ollama (:11434/v1), LM Studio (:1234/v1)
+    local_ai_url: str = ""
+    local_ai_model: str = ""
+    local_ai_key: str = ""
+
     goose_bin: str = "goose"
     goose_fast_model: str = ""
     goose_auto_model: str = ""
@@ -123,6 +141,8 @@ class Settings(BaseSettings):
     def fallback_cli_provider(self) -> str | None:
         """The configured fallback CLI, or None when unset, unknown or the same as the main one."""
         fb = (self.cli_fallback_provider or "").strip().lower()
+        if self.cli_provider == "none" or fb == "none":  # SECURITY PATCH
+            return None
         if not fb or fb == self.cli_provider or fb not in get_args(CliProvider):
             return None
         return fb
@@ -132,6 +152,9 @@ class Settings(BaseSettings):
 
     def cli_bin_for(self, provider: str) -> str:
         return {
+            "none": "",  # SECURITY PATCH
+            "gemini_api": "",  # LOCAL PATCH: native AI, no binary
+            "local_api": "",
             "agy": self.agy_bin,
             "codex": self.codex_bin,
             "claude": self.claude_bin,
@@ -148,6 +171,9 @@ class Settings(BaseSettings):
 
     def cli_models_for(self, provider: str) -> dict[str, str]:
         model_map = {
+            "none": ("", "", ""),  # SECURITY PATCH
+            "gemini_api": (self.gemini_api_model,) * 3,  # LOCAL PATCH: native AI
+            "local_api": (self.local_ai_model,) * 3,
             "agy": (self.agy_fast_model, self.agy_auto_model, self.agy_deep_model),
             "codex": (self.codex_fast_model, self.codex_auto_model, self.codex_deep_model),
             "claude": (self.claude_fast_model, self.claude_auto_model, self.claude_deep_model),

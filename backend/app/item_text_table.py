@@ -20,7 +20,8 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SECTION_SEP = "--------"
 
 # A displayed value: sign, number, and the optional advanced-copy roll range '52(28-56)'
-_VALUE = r"[+-]?\d+(?:\.\d+)?(?:\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\))?"
+# LOCAL PATCH (all languages): decimal commas in mod lines ("1,5") are accepted and written back as dots
+_VALUE = r"[+-]?\d+(?:[.,]\d+)?(?:\(\d+(?:[.,]\d+)?-\d+(?:[.,]\d+)?\))?"
 _PLACEHOLDER_RE = re.compile(r"\{(\d*)(?::([^}]*))?\}")
 _LABEL_LINE_RE = re.compile(r"^([^:：]+)[:：]\s*(.*)$")
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
@@ -68,6 +69,12 @@ def normalise_decimal_commas(text: str) -> str:
     return "\n".join(out)
 
 
+def _literal(text: str) -> str:
+    """LOCAL PATCH: any space - template text where any whitespace (space, non-breaking space,
+    narrow no-break space) matches any whitespace in the copy."""
+    return r"\s+".join(re.escape(part) for part in re.split(r"\s+", text))
+
+
 def _lower_same_length(text: str) -> str:
     """Lower case with every character at its old index ('İ'.lower() is two characters)."""
     return text.replace("İ", "i").lower()
@@ -81,7 +88,7 @@ class _Template:
         self.target = target
         self._regex: re.Pattern[str] | None = None
         chunks = _PLACEHOLDER_RE.split(source)[::3]  # literal text between placeholders
-        self.needle = max(chunks, key=len).strip().lower()
+        self.needle = " ".join(max(chunks, key=len).lower().split())  # LOCAL PATCH: any space
 
     @property
     def regex(self) -> re.Pattern[str]:
@@ -97,7 +104,7 @@ class _Template:
         pos = 0
         auto = 0
         for m in _PLACEHOLDER_RE.finditer(source):
-            parts.append(re.escape(source[pos:m.start()]))
+            parts.append(_literal(source[pos:m.start()]))
             idx = int(m.group(1)) if m.group(1) else auto
             auto += 1
             if idx in seen:
@@ -106,11 +113,11 @@ class _Template:
                 parts.append(f"(?P<p{idx}>{_VALUE})")
                 seen.add(idx)
             pos = m.end()
-        parts.append(re.escape(source[pos:]))
+        parts.append(_literal(source[pos:]))
         return re.compile("^" + "".join(parts) + "$", re.IGNORECASE)
 
     def apply(self, line: str) -> str | None:
-        if self.needle and self.needle not in line.lower():
+        if self.needle and self.needle not in " ".join(line.lower().split()):
             return None
         m = self.regex.match(line)
         if not m:
@@ -125,6 +132,7 @@ class _Template:
             value = values.get(f"p{idx}")
             if value is None:
                 raise KeyError(idx)
+            value = value.replace(",", ".")  # LOCAL PATCH: decimal commas
             if (pm.group(2) or "").startswith("+") and value[:1] not in "+-":
                 value = "+" + value
             return value
@@ -155,6 +163,26 @@ class ItemTextTable:
         self.base_types: dict[str, str] = {k.lower(): v for k, v in data.get("base_types", {}).items()}
         self.words: dict[str, str] = {k.lower(): v for k, v in data.get("words", {}).items()}
         self.labels: dict[str, str] = {k.lower(): v for k, v in data.get("labels", {}).items()}
+        # LOCAL PATCH: unknown lines - property lines (flask recovery, charges...) and fixed sentences
+        display = data.get("display_templates", [])
+        self.templates += [_Template(src, en) for src, en in display]
+        self.english += [_Template(en, en) for _src, en in display]
+        self.display_lines: dict[str, str] = {
+            " ".join(k.lower().split()): v for k, v in data.get("display_lines", {}).items()
+        }
+        # LOCAL PATCH: full attribute names ("Prérequis : 10 Dextérité", a requirement line without a level),
+        # taken from the "+# to Strength/Dexterity/Intelligence" templates of the same language
+        self.attr_words: dict[str, str] = {}
+        per_attr: dict[str, set[str]] = {}
+        for src, en in data.get("stats", []):
+            for attr, short in (("Strength", "Str"), ("Dexterity", "Dex"), ("Intelligence", "Int")):
+                if re.fullmatch(r"\{0(?::[^}]*)?\} to " + attr, en):
+                    per_attr.setdefault(short, set()).update(w.lower() for w in _WORD_RE.findall(src))
+        if len(per_attr) == 3:
+            common = set.intersection(*per_attr.values())
+            for short, words in per_attr.items():
+                for w in words - common:
+                    self.attr_words.setdefault(w, short)
         # Longest first, so 'Asker Büyük Miğferi' wins over a shorter base inside it
         self._bases_by_length = sorted(
             ((_lower_same_length(k), v) for k, v in data.get("base_types", {}).items()), key=lambda kv: -len(kv[0])
@@ -205,7 +233,7 @@ class ItemTextTable:
         def swap(m: re.Match) -> str:
             nonlocal unknown
             word = m.group(0)
-            hit = self.labels.get(word.lower())
+            hit = self.labels.get(word.lower()) or self.attr_words.get(word.lower())  # LOCAL PATCH
             if hit is not None:
                 return hit
             if word.lower() in _ENGLISH_VALUE_WORDS:
@@ -279,6 +307,9 @@ class ItemTextTable:
                 if m and label:
                     # 'Sockets: S S' has the same letters in every language
                     value = m.group(2) if label == "Sockets" else self.words_in(m.group(2))
+                    if value is None and label == "Grants Skill":
+                        # LOCAL PATCH: skill names are not in the table: translate the words it knows, keep the name
+                        value = _WORD_RE.sub(lambda w: self.labels.get(w.group(0).lower(), w.group(0)), m.group(2))
                     known = value is not None
                     value = _DECIMAL_COMMA_RE.sub(".", m.group(2) if value is None else value)
                     lines.append(TranslatedLine(line, f"{label}: {value}".rstrip(), known))
@@ -287,6 +318,8 @@ class ItemTextTable:
                 mods_seen = mods_seen or translated is not None
                 if translated is None:
                     translated = self.labels.get(line.lower())  # e.g. 'Bozulmuş' -> 'Corrupted'
+                if translated is None:  # LOCAL PATCH: fixed sentences such as "Right click to drink..."
+                    translated = self.display_lines.get(" ".join(line.lower().split()))
                 lines.append(TranslatedLine(line, translated or line, translated is not None))
             sections.append(lines)
         if rarity == "Unique" and mods_seen:

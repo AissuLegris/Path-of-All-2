@@ -612,8 +612,20 @@ def poe2_parse_items(
         ),
     ],
 ) -> dict[str, Any]:
-    items = parse_poe2_items(raw_text)
-    return {"count": len(items), "items": items}
+    # LOCAL PATCH: translate non-English copies (French, Turkish...) with the game's own text
+    # table first, so the parser sees English mods. No AI is involved.
+    from app.item_translate import translate_item_offline
+
+    text = raw_text
+    translation: dict[str, Any] = {"source": "english"}
+    tr = translate_item_offline(raw_text)
+    if tr.get("ok"):
+        text = tr["text"]
+        translation = {"source": tr.get("source", "english")}
+    else:
+        translation = {"source": "untranslated", "error": tr.get("error"), "unknown_lines": tr.get("unknown") or []}
+    items = parse_poe2_items(text)
+    return {"count": len(items), "items": items, "translation": translation, "english_text": text}
 
 
 @mcp.tool(

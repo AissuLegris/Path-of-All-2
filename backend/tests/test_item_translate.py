@@ -57,7 +57,7 @@ def _isolated_cache(tmp_path, monkeypatch):
 @pytest.fixture
 def no_game_table(monkeypatch):
     """Make the game text table miss, so the LLM path runs."""
-    monkeypatch.setattr(item_translate, "translate_item_offline", lambda text, language="turkish": {"ok": False})
+    monkeypatch.setattr(item_translate, "translate_item_offline", lambda text, language="turkish", **_: {"ok": False})  # LOCAL PATCH: unknown lines (allow_partial)
 
 
 def _runner(reply: str | None, calls: list[str] | None = None):
@@ -211,8 +211,12 @@ def test_game_table_translates_real_turkish_items_without_the_cli():
 def test_game_table_reports_lines_it_does_not_know():
     from app.item_translate import translate_item_offline
 
-    out = translate_item_offline(TURKISH_HELM + "Tamamen uydurma bir satır\n")
+    out = translate_item_offline(TURKISH_HELM + "Tamamen uydurma bir satır\n", allow_partial=False)
     assert out["ok"] is False and out["unknown"] == ["Tamamen uydurma bir satır"]
+    # LOCAL PATCH: unknown lines - by default the line is left out and reported, the item still translates
+    partial = translate_item_offline(TURKISH_HELM + "Tamamen uydurma bir satır\n")
+    assert partial["ok"] is True and partial["dropped"] == ["Tamamen uydurma bir satır"]
+    assert "Tamamen" not in partial["text"]
 
 
 def test_game_table_unit_templates():
@@ -338,7 +342,8 @@ def test_cli_is_not_asked_when_the_exact_base_does_not_fit(monkeypatch):
     assert out["ok"] is False and "does not match the damage" in out["error"]
     assert calls == []
     # Unknown lines are something the CLI can help with
-    unknown = translate_item_offline(TURKISH_HELM + "Tamamen uydurma bir satır\n")
+    # LOCAL PATCH: strict mode (the default leaves unknown lines out, see test_unknown_lines.py)
+    unknown = translate_item_offline(TURKISH_HELM + "Tamamen uydurma bir satır\n", allow_partial=False)
     assert unknown["cli_can_help"] is True
 
 
@@ -379,13 +384,17 @@ def test_unknown_mod_of_a_unique_is_not_taken_for_flavour_text():
     from app.item_translate import translate_item_offline
 
     line = "Tamamen uydurma bir satır"
-    in_mods = translate_item_offline(TURKISH_BRAMBLEJACK.replace("--------\nIt is", f"{line}\n--------\nIt is"))
+    in_mods = translate_item_offline(
+        TURKISH_BRAMBLEJACK.replace("--------\nIt is", f"{line}\n--------\nIt is"), allow_partial=False
+    )  # LOCAL PATCH: strict mode
     assert in_mods["unknown"] == [line]
     # its own section before the flavour text (an implicit section above it): still reported
-    own_section = translate_item_offline(TURKISH_BRAMBLEJACK.replace("--------\nIt is", f"--------\n{line}\n--------\nIt is"))
+    own_section = translate_item_offline(
+        TURKISH_BRAMBLEJACK.replace("--------\nIt is", f"--------\n{line}\n--------\nIt is"), allow_partial=False
+    )
     assert own_section["unknown"] == [line]
     # only uniques have flavour text
-    rare = translate_item_offline(TURKISH_HELM + f"--------\n{line}\n")
+    rare = translate_item_offline(TURKISH_HELM + f"--------\n{line}\n", allow_partial=False)
     assert rare["unknown"] == [line]
 
 
@@ -535,7 +544,7 @@ def test_spanish_item_goes_through_the_public_api_without_the_cli():
 def test_unknown_spanish_line_is_reported():
     from app.item_translate import translate_item_offline
 
-    out = translate_item_offline(SPANISH_HELM + "Una línea completamente inventada\n")
+    out = translate_item_offline(SPANISH_HELM + "Una línea completamente inventada\n", allow_partial=False)  # LOCAL PATCH
     assert out["ok"] is False and out["unknown"] == ["Una línea completamente inventada"]
 
 

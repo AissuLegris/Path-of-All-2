@@ -80,6 +80,20 @@ _CLAUDE_ALIASES = [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus"), (
 
 def list_cli_models(provider: str) -> ModelList:
     """Selectable models of one CLI (cached 5 min), or the ones set in ``.env`` when it cannot list them."""
+    # LOCAL PATCH: native AI - the model list comes from the chat API itself (no program is run)
+    from app import native_ai
+
+    if native_ai.is_native(provider):
+        import asyncio
+
+        try:
+            ids = asyncio.run(native_ai.list_models(provider))
+        except RuntimeError:  # already inside an event loop
+            ids = []
+        return _unique([(m, m) for m in ids]) or _unique([(m, m) for m in get_settings().cli_models_for(provider).values()])
+    # SECURITY PATCH: an agent CLI is never run, not even to list its models
+    if not native_ai.AGENT_CLIS_ALLOWED:
+        return []
     if provider == "claude":
         return _unique(_CLAUDE_ALIASES)
 

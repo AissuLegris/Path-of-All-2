@@ -450,6 +450,207 @@ function poa_try_mods(argText)
 end
 
 -- ---------------------------------------------------------------------------
+-- LOCAL PATCH: what each explicit line of a compared item gives (the item with that line removed)
+-- argText is JSON: { item = "<item text>", slot = "<PoB2 slot name>" (optional) }. Nothing is changed.
+-- ---------------------------------------------------------------------------
+function poa_mod_impact(argText)
+	local args = json.decode(argText or "")
+	local build = currentBuild()
+	if not build or not build.itemsTab then
+		return json.encode({ ok = false, error = "No build loaded." })
+	end
+	if type(args) ~= "table" or type(args.item) ~= "string" then
+		return json.encode({ ok = false, error = "Bad request." })
+	end
+	local itemsTab = build.itemsTab
+	local item = new("Item"):Item((args.item:gsub("\r\n", "\n")))
+	if not item.base then
+		return json.encode({ ok = false, error = "PoB2 could not read this item." })
+	end
+	local slotName = type(args.slot) == "string" and args.slot or nil
+	local wanted = slotName and itemsTab.slots[slotName]
+	if not wanted or wanted.nodeId or not slotAccepts(build, item, slotName, wanted) then
+		local names = { }
+		for name, slot in pairs(itemsTab.slots) do
+			if not slot.nodeId and slotAccepts(build, item, name, slot) then names[#names + 1] = name end
+		end
+		table.sort(names)
+		slotName = names[1]
+	end
+	if not slotName then
+		return json.encode({ ok = false, error = "PoB2 says this item cannot be equipped in this build." })
+	end
+	local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+	local useFullDPS = (calcBase and (calcBase.FullDPS or 0) > 0) or false
+	local base = useFullDPS and calcFunc({ }, true) or calcBase
+	local okWith, withItem = pcall(calcFunc, { repSlotName = slotName, repItem = item }, useFullDPS)
+	if not okWith or type(withItem) ~= "table" then
+		return json.encode({ ok = false, error = "PoB2 could not calculate the build with this item." })
+	end
+	local raw = item:BuildRaw()
+	local lines = { }
+	for index, modLine in ipairs(item.explicitModLines or { }) do
+		if item:CheckModLineVariant(modLine) then
+			local text = modLine.range and itemLib.applyRange(modLine.line, modLine.range, modLine.valueScalar) or modLine.line
+			local entry = { line = text, crafted = modLine.crafted and true or nil, fractured = modLine.fractured and true or nil,
+				desecrated = modLine.desecrated and true or nil, unsupported = modLine.extra and true or nil }
+			local ok, output = pcall(function()
+				local copy = new("Item"):Item(raw)
+				table.remove(copy.explicitModLines, index)
+				copy:BuildAndParseRaw()
+				return calcFunc({ repSlotName = slotName, repItem = copy }, useFullDPS)
+			end)
+			if ok and type(output) == "table" then entry.without = auditStats(output) end
+			lines[#lines + 1] = entry
+		end
+	end
+	return json.encode({
+		ok = true, item = item.name, slot = slotName, dps_stat = useFullDPS and "FullDPS" or "CombinedDPS",
+		base = auditStats(base), with_item = auditStats(withItem), lines = lines,
+	})
+end
+
+-- ---------------------------------------------------------------------------
+-- LOCAL PATCH: crafting - the prefixes and suffixes a base can roll at an item level
+-- argText is JSON: { slot = "<PoB2 slot>" } (the equipped item's base) or { base = "<base type>" },
+-- plus item_level (optional). Needs no build when a base is given. PoB2 has no real spawn weights
+-- (PoE 2's are not in the game files): "weight" only says whether the mod can spawn.
+-- ---------------------------------------------------------------------------
+function poa_mod_pool(argText)
+	local args = json.decode(argText or "") or { }
+	local baseName, itemLevel = args.base, tonumber(args.item_level)
+	if type(args.slot) == "string" and args.slot ~= "" then
+		local build = currentBuild()
+		local slot = build and build.itemsTab and build.itemsTab.slots[args.slot]
+		local equipped = slot and build.itemsTab.items[slot.selItemId]
+		if not equipped or not equipped.base then
+			return json.encode({ ok = false, error = "There is no item in this slot." })
+		end
+		baseName = equipped.baseName
+		itemLevel = itemLevel or tonumber(equipped.itemLevel)
+	end
+	if type(baseName) ~= "string" or baseName == "" then
+		return json.encode({ ok = false, error = "No base given." })
+	end
+	itemLevel = math.max(1, math.min(itemLevel or 82, 100))
+	local ok, item = pcall(function()
+		return new("Item"):Item("Rarity: NORMAL\n" .. baseName .. "\nItem Level: " .. itemLevel)
+	end)
+	if not ok or not item or not item.base then
+		return json.encode({ ok = false, error = "PoB2 does not know the base '" .. tostring(baseName) .. "'." })
+	end
+	local mods = { }
+	for modId, mod in pairs(item.affixes or { }) do
+		if (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 1) <= itemLevel then
+			local weight = item:GetModSpawnWeight(mod)
+			if weight > 0 then
+				local lines = { }
+				for _, line in ipairs(mod) do lines[#lines + 1] = line end
+				mods[#mods + 1] = { id = modId, type = mod.type, affix = mod.affix, level = mod.level or 1,
+					group = mod.group or modId, lines = lines, tags = mod.modTags }
+			end
+		end
+	end
+	table.sort(mods, function(a, b) return a.id < b.id end)
+	return json.encode({ ok = true, base = item.baseName, item_type = item.type, item_level = itemLevel, mods = mods })
+end
+
+-- ---------------------------------------------------------------------------
+-- LOCAL PATCH: best passive points - what each reachable node (and the path to it) gives
+-- ---------------------------------------------------------------------------
+-- Same cache key as PoB2's own power report (CalcsTab powerCacheKey)
+local function nodeCacheKey(env, node)
+	local key = node.modKey .. "|" .. node.type .. (node.isAttribute and "|attribute" or "") .. "|" .. (node.allocMode or 0)
+	for index, rad in ipairs(env.radiusJewelList or { }) do
+		if rad.nodes[node.id] then key = key .. "|" .. index end
+	end
+	return key
+end
+
+local function nodeLines(node)
+	local lines = { }
+	for _, line in ipairs(node.sd or { }) do
+		for part in tostring(line):gmatch("[^\n]+") do lines[#lines + 1] = part end
+	end
+	return lines
+end
+
+-- argText is JSON: { max_distance = 6, paths = 40, budget_s = 60 }. The loaded build is not changed:
+-- every number is PoB2's calculator with the node(s) added, like its tree tooltip.
+function poa_best_nodes(argText)
+	local args = json.decode(argText or "") or { }
+	local build = currentBuild()
+	if not build or not build.spec or not build.calcsTab then
+		return json.encode({ ok = false, error = "No build loaded." })
+	end
+	local maxDist = math.max(1, math.min(tonumber(args.max_distance) or 6, 12))
+	local pathsWanted = math.max(1, math.min(tonumber(args.paths) or 40, 120))
+	local budget = math.max(5, math.min(tonumber(args.budget_s) or 60, 180))
+	local started = os.clock()
+	local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+	local useFullDPS = (calcBase and (calcBase.FullDPS or 0) > 0) or false
+	local dpsStat = useFullDPS and "FullDPS" or "CombinedDPS"
+	local base = useFullDPS and calcFunc({ }, true) or calcBase
+	local baseDps = (base and base[dpsStat]) or 0
+	local env = build.calcsTab.mainEnv or { }
+	local granted = env.grantedPassives or { }
+
+	local candidates, cache, tested, truncated = { }, { }, 0, false
+	for nodeId, node in pairs(build.spec.nodes) do
+		if not node.alloc and node.path and node.pathDist and node.pathDist >= 1 and node.pathDist <= maxDist
+			and (node.modKey or "") ~= "" and not node.ascendancyName and not granted[nodeId]
+			and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
+			if os.clock() - started > budget then truncated = true break end
+			local key = nodeCacheKey(env, node)
+			if cache[key] == nil then
+				local ok, output = pcall(calcFunc, { addNodes = { [node] = true } }, useFullDPS)
+				cache[key] = (ok and type(output) == "table") and output or false
+				tested = tested + 1
+			end
+			local output = cache[key]
+			if output then
+				candidates[#candidates + 1] = {
+					node = node,
+					single = output,
+					score = ((output[dpsStat] or 0) - baseDps) / node.pathDist,
+				}
+			end
+		end
+	end
+	-- The whole path to the best nodes: what spending those points really gives
+	table.sort(candidates, function(a, b) return a.score > b.score end)
+	local results = { }
+	for index, cand in ipairs(candidates) do
+		local node = cand.node
+		local entry = {
+			id = tostring(node.id), name = node.dn, type = node.type, distance = node.pathDist,
+			lines = nodeLines(node), node_stats = auditStats(cand.single),
+		}
+		if index <= pathsWanted and os.clock() - started <= budget then
+			if node.pathDist > 1 then
+				local pathNodes, path = { }, { }
+				for _, pathNode in ipairs(node.path) do
+					pathNodes[pathNode] = true
+					path[#path + 1] = { id = tostring(pathNode.id), name = pathNode.dn, type = pathNode.type }
+				end
+				local ok, output = pcall(calcFunc, { addNodes = pathNodes }, useFullDPS)
+				if ok and type(output) == "table" then entry.path_stats = auditStats(output) end
+				entry.path = path
+			else
+				entry.path_stats = entry.node_stats
+				entry.path = { { id = entry.id, name = node.dn, type = node.type } }
+			end
+		end
+		results[#results + 1] = entry
+		if index >= pathsWanted * 3 then break end
+	end
+	return json.encode({
+		ok = true, dps_stat = dpsStat, base = auditStats(base), nodes = results,
+		tested = tested, truncated = truncated, seconds = os.clock() - started,
+	})
+end
+
+-- ---------------------------------------------------------------------------
 -- Gems: what PoB2 knows about every gem, and what each skill of the build does
 -- ---------------------------------------------------------------------------
 local skillTypeNames = { }

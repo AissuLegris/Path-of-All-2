@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.config import Settings
+
 import asyncio
 import base64
 from pathlib import Path
@@ -115,6 +117,8 @@ def test_stream_poe2_chat_cleans_up_temp_images_on_abort(tmp_path: Path) -> None
     async def _run() -> None:
         with (
             patch("app.agent.TMP_UPLOADS_DIR", tmp_path),
+            # LOCAL PATCH: the default provider is now "none"; this test needs a CLI configured
+            patch("app.agent.get_settings", return_value=Settings(_env_file=None, cli_provider="agy")),
             patch("app.agent.shutil.which", return_value="/usr/bin/agy"),
             patch("app.agent._run_cli_turn", side_effect=_fake_cli_turn),
         ):

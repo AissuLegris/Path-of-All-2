@@ -17,7 +17,10 @@ def cli(monkeypatch):
     ran = []
 
     def answer(stdout, returncode=0, **settings):
-        monkeypatch.setattr(cli_models, "get_settings", lambda: Settings(_env_file=None, **settings))
+        # LOCAL PATCH: this install defaults to CLI_PROVIDER=none (no CLI is ever run); these tests check the lists of an enabled CLI
+        monkeypatch.setattr(
+            cli_models, "get_settings", lambda: Settings(_env_file=None, **{"cli_provider": "agy", **settings})
+        )
 
         def run(cmd, **_kw):
             ran.append(cmd)
@@ -97,3 +100,16 @@ def test_models_endpoint_answers_for_the_asked_cli(monkeypatch):
     client = TestClient(main_mod.app)
     assert client.get("/api/models", params={"cli": "codex"}).json() == {"models": [{"id": "codex", "label": "codex"}]}
     assert client.get("/api/models", params={"cli": "gemini"}).status_code == 422
+
+
+def test_no_agent_cli_is_ever_run_to_list_models(monkeypatch):
+    """SECURITY PATCH: an agent CLI is never run, not even its model list command."""
+    from app import native_ai
+
+    monkeypatch.setattr(native_ai, "AGENT_CLIS_ALLOWED", False)
+    ran = []
+    monkeypatch.setattr(cli_models, "_cache", {})
+    monkeypatch.setattr(cli_models, "get_settings", lambda: Settings(_env_file=None, cli_provider="none"))
+    monkeypatch.setattr(cli_models.subprocess, "run", lambda cmd, **_kw: ran.append(cmd))
+    assert cli_models.list_cli_models("codex") == [] and ran == []
+

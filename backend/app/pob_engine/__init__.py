@@ -44,6 +44,7 @@ GEMS_TIMEOUT_S = 60.0
 SKILLS_TIMEOUT_S = 30.0
 # One calculation per variant
 TRY_MODS_TIMEOUT_S = 60.0
+BEST_NODES_TIMEOUT_S = 150.0  # LOCAL PATCH: best passive points (the Lua side stops itself at budget_s)
 # After PoB2 fails to start (e.g. a PoB2 update changed its internals) stop retrying for a while,
 # so every in-game Ctrl+C does not wait on a doomed boot.
 FAILURE_BACKOFF_S = 600.0
@@ -110,6 +111,9 @@ def find_pob2_install() -> Path | None:
             home / "Library" / "Application Support" / "Path of Building Community (PoE2)",
         ])
 
+    # LOCAL PATCH: all-in-one installer - the Path of Building 2 shipped with the app, used when the
+    # player has no PoB2 of their own (their own one comes first: it updates itself)
+    candidates.append(Path(__file__).resolve().parents[3] / "pob2")
     for path in candidates:
         if _is_valid_pob2_dir(path):
             return path
@@ -410,6 +414,45 @@ class PobEngine:
         if not isinstance(results, list) or len(results) != len(variants):
             return None
         return [r or None for r in results]
+
+    def mod_impact(self, build_xml: str, item_text: str, slot: str | None = None) -> dict[str, Any] | None:
+        """LOCAL PATCH: the build's stats with the item, and with each of its explicit lines removed."""
+        if not build_xml or not item_text or not self.available():
+            return None
+        payload = {"op": "mod_impact", "item": pob_safe_item_text(item_text), "slot": slot}
+        return self._run_item_op(build_xml, payload, TRY_MODS_TIMEOUT_S, "weigh the lines of")
+
+    def mod_pool(self, build_xml: str | None, slot: str | None = None, base: str | None = None,
+                 item_level: int | None = None) -> dict[str, Any] | None:
+        """LOCAL PATCH: crafting - the mods the base in ``slot`` (or ``base``) can roll at ``item_level``."""
+        if not self.available():
+            return None
+        payload = {"op": "mod_pool", "slot": slot, "base": base, "item_level": item_level}
+        if build_xml:
+            return self._run_item_op(build_xml, payload, GEMS_TIMEOUT_S, "list the mods of")
+        with self._lock:
+            try:
+                self._ensure_started()
+                result = self._request(payload, GEMS_TIMEOUT_S)
+            except PobEngineError as exc:
+                logger.warning("PoB2 mod pool unavailable: %s", exc)
+                self._kill()
+                return None
+        if not result.get("ok"):
+            self._fail("item", result.get("error") or "PoB2 could not list the mods")
+            return None
+        return result
+
+    def best_nodes(self, build_xml: str, max_distance: int = 6, paths: int = 40) -> dict[str, Any] | None:
+        """LOCAL PATCH: every reachable passive node tested with PoB2 (alone, then the whole path to it).
+
+        Returns ``{"ok", "dps_stat", "base", "nodes": [{id, name, type, distance, lines, node_stats,
+        path_stats?, path?}], "tested", "truncated"}`` best DPS per point first, or None.
+        """
+        if not build_xml or not self.available():
+            return None
+        payload = {"op": "best_nodes", "max_distance": max_distance, "paths": paths, "budget_s": 100}
+        return self._run_item_op(build_xml, payload, BEST_NODES_TIMEOUT_S, "rank the passive nodes of")
 
     def equip_item(self, build_xml: str, item_text: str, slot: str) -> dict[str, Any] | None:
         """Put ``item_text`` into ``slot`` (a PoB2 slot name such as "Ring 2") of ``build_xml``.

@@ -47,6 +47,7 @@ from app.item_translate import (
     translate_item_to_english,
 )
 from app.item_upgrades import find_upgrades
+from app.best_nodes import rank_nodes  # LOCAL PATCH: best passive points
 from app.mobalytics_parser import fetch_and_parse_mobalytics_build
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
@@ -61,6 +62,7 @@ from app.pob_parser import (
     rebuild_build_from_xml,
 )
 from app.sessions import session_store
+from app.sell_queue import sell_queue  # LOCAL PATCH: sale queue
 from app.tools.trade import build_trade_search_link
 from app.updater import (
     apply_update,
@@ -107,7 +109,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="PoE 2 Live Build & Wiki Assistant API",
-    version="1.8.8",
+    version="2.0.0",  # LOCAL PATCH: Path of All 2 (fork of Path of Assistant 1.8.8)
     lifespan=lifespan,
 )
 
@@ -209,6 +211,11 @@ class TradeLinkRequest(BaseModel):
 class ItemUpgradeRequest(ItemRatingsRequest):
     # A paperdoll slot such as "leftRing"
     slot: str = Field(..., min_length=1, max_length=40)
+
+
+class BestNodesRequest(ItemRatingsRequest):
+    """LOCAL PATCH: best passive points."""
+    max_distance: int = Field(6, ge=1, le=10)
 
 
 class GuideUploadRequest(BaseModel):
@@ -499,6 +506,132 @@ async def item_upgrade_endpoint(req: ItemUpgradeRequest):
     # A search that lost a filter would show items that do not fit: better no link
     upgrade["trade_url"] = None if link.get("unresolved") else link.get("url")
     return {"upgrade": upgrade}
+
+
+class CraftRequest(BaseModel):
+    """LOCAL PATCH: crafting assistant."""
+    session_id: str | None = None
+    slot: str | None = Field(None, max_length=40)
+    base: str | None = Field(None, max_length=80)
+    item_level: int | None = Field(None, ge=1, le=100)
+    wanted: list[dict[str, Any]] = Field(default_factory=list, max_length=6)
+
+
+async def _craft_pool(req: CraftRequest) -> dict[str, Any]:
+    if not pob_engine.available():
+        why = getattr(pob_engine, "unavailable_reason", lambda: None)() or {"code": "pob2_not_installed"}
+        reason = character_unavailable(why["code"], detail=why.get("error"), retry_in_s=why.get("retry_in_s"))
+        raise HTTPException(status_code=503, detail=reason["message"])
+    from app.mod_impact import PAPERDOLL_TO_POB
+
+    build_xml = None
+    pob_slot = None
+    if req.slot:
+        build_xml = _session_build_xml(req.session_id) if req.session_id else None
+        pob_slot = PAPERDOLL_TO_POB.get(normalise_slot(req.slot) or "", req.slot)
+        if not build_xml:
+            raise HTTPException(status_code=400, detail="Charge un build pour partir d'un objet équipé.")
+    elif not req.base:
+        raise HTTPException(status_code=400, detail="Choisis un emplacement équipé ou une base.")
+    pool = await asyncio.to_thread(pob_engine.mod_pool, build_xml, pob_slot, req.base, req.item_level)
+    if not pool:
+        detail = str(getattr(pob_engine, "last_error", "") or "").strip()
+        raise HTTPException(status_code=422, detail=detail or "PoB2 n'a pas pu lister les modificateurs de cette base.")
+    return pool
+
+
+@app.post("/api/craft/pool")
+async def craft_pool_endpoint(req: CraftRequest):
+    """LOCAL PATCH: the prefixes and suffixes a base can roll, grouped by family, best tier first."""
+    from app.craft import families
+
+    pool = await _craft_pool(req)
+    return {"base": pool.get("base"), "item_level": pool.get("item_level"), "families": families(pool.get("mods") or [])}
+
+
+@app.post("/api/craft/plan")
+async def craft_plan_endpoint(req: CraftRequest):
+    """LOCAL PATCH: odds and expected cost of each crafting method for the wanted mods."""
+    from app.craft import fetch_rates, plan
+    from app.tools.trade import load_trade_data, pick_default_league
+
+    pool = await _craft_pool(req)
+    try:
+        data = await load_trade_data(("leagues",))
+        league = pick_default_league([lg for lg in data.get("leagues") or [] if isinstance(lg, dict)])
+    except Exception:  # noqa: BLE001 - costs are optional
+        league = ""
+    rates = await asyncio.to_thread(fetch_rates, league) if league else {}
+    result = await asyncio.to_thread(plan, pool, req.wanted, rates)
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+
+class ModImpactRequest(BaseModel):
+    """LOCAL PATCH: what each line of a compared item gives."""
+    raw_text: str = Field(..., min_length=1, max_length=20000)
+    session_id: str | None = None
+    slot: str | None = Field(None, max_length=40)
+
+
+@app.post("/api/overlay/mod-impact")
+async def mod_impact_endpoint(req: ModImpactRequest):
+    """LOCAL PATCH: each explicit line of an item weighed by PoB2 against the session's build."""
+    if not looks_like_item_copy(req.raw_text):
+        raise HTTPException(status_code=400, detail=NOT_AN_ITEM_MESSAGE)
+    active_session = _resolve_active_overlay_session(req.session_id)
+    loaded_build = active_session.get("loaded_build") if active_session else None
+    if not loaded_build:
+        raise HTTPException(status_code=400, detail=character_unavailable("no_build")["message"])
+    build_xml = read_build_xml(loaded_build)
+    if not build_xml:
+        code = "no_pob2_snapshot" if _is_pob2_build(loaded_build) else "not_pob2_build"
+        raise HTTPException(status_code=400, detail=character_unavailable(code)["message"])
+    if not pob_engine.available():
+        why = getattr(pob_engine, "unavailable_reason", lambda: None)() or {"code": "pob2_not_installed"}
+        reason = character_unavailable(why["code"], detail=why.get("error"), retry_in_s=why.get("retry_in_s"))
+        raise HTTPException(status_code=503, detail=reason["message"])
+    text = req.raw_text
+    if not is_english_item(text):
+        offline = translate_item_offline(text, allow_partial=False)
+        if not offline.get("ok"):
+            raise HTTPException(status_code=422, detail="Cet objet n'a pas pu être traduit pour PoB2.")
+        text = offline["text"]
+    slot = normalise_slot(req.slot) if req.slot else None
+    from app.mod_impact import PAPERDOLL_TO_POB, weigh_lines
+
+    raw = await asyncio.to_thread(pob_engine.mod_impact, build_xml, text, PAPERDOLL_TO_POB.get(slot or ""))
+    if not raw:
+        detail = str(getattr(pob_engine, "last_error", "") or "").strip()
+        raise HTTPException(status_code=502, detail=detail or "PoB2 could not weigh the lines of this item.")
+    return weigh_lines(raw)
+
+
+# LOCAL PATCH: best passive points - PoB2 takes up to a minute, so the answer is kept per build
+_best_nodes_cache: dict[str, dict[str, Any]] = {}
+
+
+@app.post("/api/tree/best-nodes")
+async def best_nodes_endpoint(req: BestNodesRequest):
+    """The passive nodes (and paths) that give this build the most per point, calculated by PoB2."""
+    build_xml = _session_build_xml(req.session_id)
+    key = f"{hashlib.sha1(build_xml.encode('utf-8')).hexdigest()}:{req.max_distance}"
+    if key in _best_nodes_cache:
+        return {**_best_nodes_cache[key], "cached": True}
+    if not pob_engine.available():
+        why = getattr(pob_engine, "unavailable_reason", lambda: None)() or {"code": "pob2_not_installed"}
+        reason = character_unavailable(why["code"], detail=why.get("error"), retry_in_s=why.get("retry_in_s"))
+        raise HTTPException(status_code=503, detail=reason["message"])
+    raw = await asyncio.to_thread(pob_engine.best_nodes, build_xml, req.max_distance)
+    if not raw:
+        detail = str(getattr(pob_engine, "last_error", "") or "").strip()
+        raise HTTPException(status_code=502, detail=detail or "PoB2 could not rank the passive nodes.")
+    ranked = rank_nodes(raw)
+    if len(_best_nodes_cache) > 20:
+        _best_nodes_cache.clear()
+    _best_nodes_cache[key] = ranked
+    return {**ranked, "cached": False}
 
 
 def _guide_session(session_id: str) -> dict[str, Any]:
@@ -1174,6 +1307,11 @@ async def overlay_compare_item_endpoint(req: OverlayCompareRequest):
     Without a PoB2 character result the comparison carries ``character_unavailable``
     (``{"code", "message", ...}``, see ``item_compare.CHARACTER_UNAVAILABLE_MESSAGES``).
     """
+    # LOCAL PATCH: sale queue - in "Mode vente", in-game Ctrl+C copies go to the Ventes tab.
+    # Off by default; the compare hotkey and manual pastes always compare.
+    if sell_queue.enabled and req.source == "clipboard":
+        added = sell_queue.add(req.raw_text)
+        return {"queued": True, **added}
     return await _compare_item(req)
 
 
@@ -1188,7 +1326,7 @@ async def _translate_for_chat(item_text: str) -> dict[str, Any] | None:
     """
     if is_english_item(item_text) or _recent_translation_failure(item_text):
         return None
-    offline = translate_item_offline(item_text)
+    offline = translate_item_offline(item_text, allow_partial=False)  # LOCAL PATCH: strict, the overlay is lenient
     if offline.get("ok") or offline.get("cli_can_help") is False:
         return None
     try:
@@ -1263,6 +1401,7 @@ async def _compare_item(
     reason: dict[str, Any] | None = None
     translation: dict[str, Any] | None = None
     pending = False
+    dropped_lines: list[str] = []  # LOCAL PATCH: unknown lines
     if not loaded_build:
         reason = character_unavailable("no_build")
     elif not pob_engine.available():
@@ -1282,6 +1421,7 @@ async def _compare_item(
             if offline.get("ok"):
                 pob_text = offline["text"]
                 translation = _translation_info(offline)
+                dropped_lines = list(offline.get("dropped") or [])  # LOCAL PATCH: unknown lines
             else:
                 logger.info(
                     "Game text table could not translate the item (%s): %s",
@@ -1311,6 +1451,11 @@ async def _compare_item(
         raise HTTPException(status_code=400, detail=str(exc))
 
     _annotate_comparison(comparison, reason, translation)
+    if dropped_lines:  # LOCAL PATCH: unknown lines
+        comparison.setdefault("warnings", []).append(
+            f"{len(dropped_lines)} ligne(s) inconnue(s) de la table du jeu ignorée(s) : "
+            + " | ".join(dropped_lines[:3])
+        )
     # Which session's build this was compared against: "Equipped" goes into that same build
     comparison["session_id"] = active_session["id"] if active_session else None
     if pending and not publish:
@@ -1347,6 +1492,60 @@ async def _compare_item(
         "session_id": active_session["id"] if active_session else None,
         "comparison": comparison,
     }
+
+
+class OverlayPriceRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1, max_length=20000)
+
+
+@app.post("/api/overlay/price-item")
+async def overlay_price_item_endpoint(req: OverlayPriceRequest):
+    """LOCAL PATCH: market value of a copied item (official trade site, rate-limited, no AI)."""
+    from app.item_value import price_item
+
+    return await price_item(req.raw_text)
+
+
+class SellModeRequest(BaseModel):  # LOCAL PATCH: sale queue
+    enabled: bool
+
+
+class SellAddRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1, max_length=20000)
+
+
+class SellRemoveRequest(BaseModel):
+    id: str = Field(..., min_length=1, max_length=64)
+
+
+@app.get("/api/overlay/sell-queue")
+async def overlay_sell_queue_endpoint():
+    return sell_queue.snapshot()
+
+
+@app.post("/api/overlay/sell-queue/mode")
+async def overlay_sell_mode_endpoint(req: SellModeRequest):
+    return sell_queue.set_enabled(req.enabled)
+
+
+@app.post("/api/overlay/sell-queue/add")
+async def overlay_sell_add_endpoint(req: SellAddRequest):
+    return {**sell_queue.add(req.raw_text), "queue": sell_queue.snapshot()}
+
+
+@app.post("/api/overlay/sell-queue/remove")
+async def overlay_sell_remove_endpoint(req: SellRemoveRequest):
+    return sell_queue.remove(req.id)
+
+
+@app.post("/api/overlay/sell-queue/refresh")
+async def overlay_sell_refresh_endpoint():
+    return sell_queue.refresh()
+
+
+@app.post("/api/overlay/sell-queue/clear")
+async def overlay_sell_clear_endpoint():
+    return sell_queue.clear()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1951,6 +2150,8 @@ async def overlay_events_endpoint():
     )
 
 
+# LOCAL PATCH: signed updates - updates come from the Path of All 2 releases and are installed only
+# when the archive carries a valid Ed25519 signature of the project key (see app/updater.py).
 @app.get("/api/update/status")
 async def update_status_endpoint(force: bool = False):
     cancel_update_on_close()

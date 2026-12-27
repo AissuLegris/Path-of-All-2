@@ -258,27 +258,24 @@ def test_trigger_restart_checks_flag_platform_and_spawns_launcher(tmp_path, monk
     assert kw["cwd"] == str(tmp_path) and kw["close_fds"] is True
 
 
-def test_restart_route_maps_status_codes(monkeypatch):
-    client = TestClient(main_mod.app)
-    monkeypatch.setattr(
-        main_mod, "trigger_restart", lambda: {"status": "not_pending", "message": "No restart is pending.", "target_version": None}
-    )
-    assert client.post("/api/update/restart").status_code == 409
-
-    monkeypatch.setattr(
-        main_mod, "trigger_restart", lambda: {"status": "restarting", "message": "Restarting…", "target_version": "1.8.2"}
-    )
-    res = client.post("/api/update/restart")
-    assert res.status_code == 200 and res.json() == {"restarting": True, "target_version": "1.8.2"}
-
-
-def test_update_on_close_route_schedules(monkeypatch):
+def test_update_routes_use_the_signed_updater(monkeypatch):
+    """LOCAL PATCH: signed updates - the routes call the updater (which checks the signature)."""
     client = TestClient(main_mod.app)
     called = []
-    monkeypatch.setattr(main_mod, "schedule_update_on_close", lambda version: called.append(version) or True)
-    res = client.post("/api/update/on-close")
-    assert res.status_code == 200 and res.json() == {"scheduled": True}
-    assert called == [main_mod.app.version]
+
+    async def _update(*_a, **_k):
+        called.append("apply")
+        return {"status": "up_to_date", "message": "ok"}
+
+    async def _check(*_a, **_k):
+        called.append("check")
+        return {"state": "up_to_date"}
+
+    monkeypatch.setattr(main_mod, "apply_update", _update)
+    monkeypatch.setattr(main_mod, "check_update_status", _check)
+    assert client.get("/api/update/status").json() == {"state": "up_to_date"}
+    assert client.post("/api/update").json()["status"] == "up_to_date"
+    assert called == ["check", "apply"]
 
 
 @pytest.mark.anyio
@@ -352,47 +349,121 @@ async def test_schedule_and_cancel_update_on_close_in_grace_period(tmp_path, mon
     assert ran == []
 
 
-@pytest.mark.anyio
-async def test_apply_update_zip_end_to_end(tmp_path, monkeypatch):
-    updater._status_cache.clear()
-    payload = _build_zip(
-        {
-            "backend/app/main.py": b'version="1.5.2"\n',
-            "backend/requirements.txt": b"fastapi>=0.115.0\n",
-            "frontend/package.json": b'{"name": "fe"}',
-        }
-    )
+def _signer(monkeypatch):
+    """A throwaway Ed25519 key: the updater trusts its public half for the test."""
+    import base64
 
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    monkeypatch.setattr(updater, "UPDATE_PUBLIC_KEY_B64", base64.b64encode(pub).decode())
+    monkeypatch.setattr(
+        updater, "verify_update_signature",
+        lambda data, sig, public_key_b64=None: _real_verify(data, sig, base64.b64encode(pub).decode()),
+    )
+    return lambda data: base64.b64encode(key.sign(data))
+
+
+_real_verify = updater.verify_update_signature
+
+ASSET = "https://github.com/AissuLegris/Path-of-All-2/releases/download/v2.0.1/PathOfAll2-update.zip"
+
+
+def _release(version="2.0.1"):
     async def fake_fetch(_current):
         return (
             {
-                "tag_name": "v1.5.2",
-                "version": "1.5.2",
-                "html_url": "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.5.2",
-                "zipball_url": "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.5.2.zip",
+                "tag_name": f"v{version}",
+                "version": version,
+                "html_url": f"https://github.com/AissuLegris/Path-of-All-2/releases/tag/v{version}",
+                "asset_url": ASSET,
+                "signature_url": ASSET + ".sig",
+                "zipball_url": "",
             },
             None,
         )
+    return fake_fetch
 
-    async def fake_download(_url, _current):
-        return payload
 
-    monkeypatch.setattr(updater, "_fetch_latest_release", fake_fetch)
+@pytest.mark.anyio
+async def test_apply_update_installs_a_signed_archive(tmp_path, monkeypatch):
+    updater._status_cache.clear()
+    sign = _signer(monkeypatch)
+    payload = _build_zip(
+        {
+            "backend/app/main.py": b'version="2.0.1"\n',
+            "backend/requirements.txt": b"fastapi>=0.115.0\n",
+            "frontend/package.json": b'{"name": "fe"}',
+            "frontend/out/index.html": b"<html>new</html>",
+        },
+        top="PathOfAll2",
+    )
+    downloaded = []
+
+    async def fake_download(url, _current, *_a):
+        downloaded.append(url)
+        return sign(payload) if url.endswith(".sig") else payload
+
+    monkeypatch.setattr(updater, "_fetch_latest_release", _release())
     monkeypatch.setattr(updater, "_download_zipball", fake_download)
     monkeypatch.setattr(updater.shutil, "which", lambda _name: None)
 
-    result = await updater.apply_update("1.5.1", root=tmp_path)
-    assert result["status"] == "updated"
-    assert result["method"] == "zip"
-    assert result["version"] == "1.5.2"
-    assert result["restart_required"] is True
-    assert (tmp_path / "backend" / "app" / "main.py").read_bytes() == b'version="1.5.2"\n'
+    result = await updater.apply_update("2.0.0", root=tmp_path)
+    assert result["status"] == "updated" and result["version"] == "2.0.1"
+    assert downloaded == [ASSET, ASSET + ".sig"]
+    assert (tmp_path / "backend" / "app" / "main.py").read_bytes() == b'version="2.0.1"\n'
+    status = await updater.check_update_status("2.0.0", root=tmp_path)
+    assert status["state"] == "restart_pending"
 
-    # Until the restart, the old server must not offer or run the same update again
-    status = await updater.check_update_status("1.5.1", root=tmp_path)
-    assert status["state"] == "restart_pending" and status["latest"] == "1.5.2"
-    again = await updater.apply_update("1.5.1", root=tmp_path)
-    assert again["status"] == "failed" and "already installed" in again["message"]
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", ["tampered", "unsigned", "other_key"])
+async def test_an_archive_without_a_valid_signature_is_refused(tmp_path, monkeypatch, bad):
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    updater._status_cache.clear()
+    sign = _signer(monkeypatch)
+    payload = _build_zip({"backend/app/main.py": b'version="2.0.1"\n', "frontend/package.json": b"{}"}, top="P")
+
+    async def fake_download(url, _current, *_a):
+        if not url.endswith(".sig"):
+            return payload + (b"x" if bad == "tampered" else b"")
+        if bad == "unsigned":
+            raise updater._DownloadNotFoundError("404")
+        if bad == "other_key":
+            return base64.b64encode(Ed25519PrivateKey.generate().sign(payload))
+        return sign(payload)
+
+    monkeypatch.setattr(updater, "_fetch_latest_release", _release())
+    monkeypatch.setattr(updater, "_download_zipball", fake_download)
+    result = await updater.apply_update("2.0.0", root=tmp_path)
+    assert result["status"] == "failed" and "refusée" in result["message"]
+    assert not (tmp_path / "backend").exists()  # nothing written
+
+
+@pytest.mark.anyio
+async def test_an_old_signed_archive_cannot_pose_as_a_new_release(tmp_path, monkeypatch):
+    updater._status_cache.clear()
+    sign = _signer(monkeypatch)
+    old = _build_zip({"backend/app/main.py": b'version="1.9.0"\n', "frontend/package.json": b"{}"}, top="P")
+
+    async def fake_download(url, _current, *_a):
+        return sign(old) if url.endswith(".sig") else old
+
+    monkeypatch.setattr(updater, "_fetch_latest_release", _release("2.0.1"))
+    monkeypatch.setattr(updater, "_download_zipball", fake_download)
+    result = await updater.apply_update("2.0.0", root=tmp_path)
+    assert result["status"] == "failed"
+    assert not (tmp_path / "backend").exists()
+
+
+def test_bundled_runtime_is_never_touched_by_an_update():
+    for rel in ("python/python.exe", "pob2/lua51.dll", "wheels/x.whl", "_cles-signature/cle-privee-mises-a-jour.txt"):
+        assert updater.is_protected_path(rel)
 
 
 @pytest.mark.anyio
@@ -430,60 +501,6 @@ async def test_files_updated_outside_the_app_only_need_a_restart(tmp_path, monke
     assert updater.restart_pending(tmp_path)  # the launcher stops the old server on the next start
 
 
-@pytest.mark.anyio
-async def test_apply_update_prefers_release_asset_with_prebuilt_frontend(tmp_path, monkeypatch):
-    updater._status_cache.clear()
-    # Existing stale built chunk that should be removed when the new prebuilt frontend/out arrives
-    (tmp_path / "frontend" / "out" / "_next").mkdir(parents=True)
-    (tmp_path / "frontend" / "out" / "_next" / "old-chunk.js").write_bytes(b"old")
-    (tmp_path / "frontend" / "out" / "index.html").write_bytes(b"<html>old</html>")
-
-    payload = _build_zip(
-        {
-            "backend/app/main.py": b'version="1.8.0"\n',
-            "backend/requirements.txt": b"fastapi>=0.115.0\n",
-            "frontend/package.json": b'{"name": "fe"}',
-            "frontend/src/app/page.tsx": b"export default function Page() { return null; }\n",
-            "frontend/out/index.html": b"<html>new</html>",
-            "frontend/out/_next/new-chunk.js": b"new",
-        },
-        top="PathOfAssistant",
-    )
-
-    asset_url = "https://github.com/ariftahab/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
-
-    async def fake_fetch(_current):
-        return (
-            {
-                "tag_name": "v1.8.0",
-                "version": "1.8.0",
-                "html_url": "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0",
-                "asset_url": asset_url,
-                "zipball_url": "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.8.0.zip",
-            },
-            None,
-        )
-
-    downloaded: list[str] = []
-
-    async def fake_download(url, _current):
-        downloaded.append(url)
-        return payload
-
-    monkeypatch.setattr(updater, "_fetch_latest_release", fake_fetch)
-    monkeypatch.setattr(updater, "_download_zipball", fake_download)
-    monkeypatch.setattr(updater.shutil, "which", lambda _name: None)
-
-    result = await updater.apply_update("1.7.6", root=tmp_path)
-    assert downloaded == [asset_url]
-    assert result["status"] == "updated"
-    assert result["version"] == "1.8.0"
-    assert result["warnings"] == []  # no "npm not found" warning when frontend/out was bundled
-    assert (tmp_path / "frontend" / "out" / "index.html").read_bytes() == b"<html>new</html>"
-    assert (tmp_path / "frontend" / "out" / "_next" / "new-chunk.js").read_bytes() == b"new"
-    assert not (tmp_path / "frontend" / "out" / "_next" / "old-chunk.js").exists()
-
-
 def test_source_only_zip_keeps_existing_frontend_out(tmp_path):
     (tmp_path / "frontend" / "out").mkdir(parents=True)
     (tmp_path / "frontend" / "out" / "index.html").write_bytes(b"<html>keep</html>")
@@ -492,48 +509,6 @@ def test_source_only_zip_keeps_existing_frontend_out(tmp_path):
     assert prebuilt is False
     assert "frontend/out/index.html" not in changed
     assert (tmp_path / "frontend" / "out" / "index.html").read_bytes() == b"<html>keep</html>"
-
-
-@pytest.mark.anyio
-async def test_apply_update_falls_back_to_tag_archive_when_asset_returns_404(tmp_path, monkeypatch):
-    updater._status_cache.clear()
-    payload = _build_zip(
-        {
-            "backend/app/main.py": b'version="1.8.0"\n',
-            "frontend/package.json": b'{"name": "fe"}',
-        }
-    )
-    asset_url = "https://github.com/ariftahab/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
-    zipball_url = "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.8.0.zip"
-
-    async def fake_fetch(_current):
-        return (
-            {
-                "tag_name": "v1.8.0",
-                "version": "1.8.0",
-                "html_url": "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0",
-                "asset_url": asset_url,
-                "zipball_url": zipball_url,
-            },
-            None,
-        )
-
-    attempted: list[str] = []
-
-    async def fake_download(url, _current):
-        attempted.append(url)
-        if url == asset_url:
-            raise updater._DownloadNotFoundError("Download failed (HTTP 404).")
-        return payload
-
-    monkeypatch.setattr(updater, "_fetch_latest_release", fake_fetch)
-    monkeypatch.setattr(updater, "_download_zipball", fake_download)
-    monkeypatch.setattr(updater.shutil, "which", lambda _name: None)
-
-    result = await updater.apply_update("1.7.6", root=tmp_path)
-    assert attempted == [asset_url, zipball_url]
-    assert result["status"] == "updated"
-    assert result["version"] == "1.8.0"
 
 
 @pytest.mark.anyio

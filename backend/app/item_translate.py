@@ -307,7 +307,25 @@ def _cache_put(key: str, value: str, note: str | None = None) -> None:
             logger.info("Could not save item translation cache: %s", exc)
 
 
-def translate_item_offline(item_text: str, language: str | None = None) -> dict[str, Any]:
+def _drop_unknown_lines(source: str, unknown: list[str]) -> tuple[str | None, list[str]]:
+    """LOCAL PATCH: unknown lines - the copy without the unknown lines that are outside the
+    item header (None when the header itself is not understood)."""
+    sections = source.replace("\r\n", "\n").split(SECTION_SEP)
+    header = {ln.strip() for ln in sections[0].split("\n") if ln.strip()}
+    bad = list(dict.fromkeys(unknown))
+    if not bad or any(u in header or u.startswith("(") for u in bad):
+        return None, []
+    kept = [sections[0]]
+    for section in sections[1:]:
+        lines = [ln for ln in section.split("\n") if ln.strip() not in bad]
+        if any(ln.strip() for ln in lines):
+            kept.append("\n".join(lines))
+    return SECTION_SEP.join(kept), bad
+
+
+def translate_item_offline(
+    item_text: str, language: str | None = None, allow_partial: bool = True
+) -> dict[str, Any]:
     """Translate with the game's own text table (instant, no LLM).
 
     ``language`` names the client language explicitly; None detects it from the copy itself
@@ -327,6 +345,17 @@ def translate_item_offline(item_text: str, language: str | None = None) -> dict[
     if table is None:
         return {"ok": False, "unknown": [], "error": "No game text table knows this item.", "cli_can_help": True}
     translated, unknown = table.translate(source)
+    # LOCAL PATCH: unknown lines - lines outside the header that the table does not know are left
+    # out (reported as ``dropped``) instead of failing the whole item
+    dropped: list[str] = []
+    if unknown and allow_partial:
+        cleaned, dropped = _drop_unknown_lines(source, unknown)
+        if cleaned is not None:
+            retry, still = table.translate(cleaned)
+            if not still:
+                translated, unknown, source = retry, [], cleaned
+            else:
+                dropped = []
     if unknown:
         return {
             "ok": False,
@@ -346,7 +375,8 @@ def translate_item_offline(item_text: str, language: str | None = None) -> dict[
             cli_can_help = not any(ln.strip().lower() in table.base_types for ln in header)
     if problems:
         return {"ok": False, "unknown": [], "error": "; ".join(problems), "cli_can_help": cli_can_help}
-    return {"ok": True, "text": translated, "source": "game data", **({"note": note} if note else {})}
+    extra = {"dropped": dropped, "partial": True} if dropped else {}  # LOCAL PATCH: unknown lines
+    return {"ok": True, "text": translated, "source": "game data", **({"note": note} if note else {}), **extra}
 
 
 def english_text_for_metrics(item_text: str, language: str | None = None) -> str | None:
@@ -386,7 +416,7 @@ async def translate_item_to_english(item_text: str, runner: Runner | None = None
         return {"ok": True, "text": source, "cached": False, "source": "english"}
 
     language = detect_language(source)
-    offline = translate_item_offline(source, language)
+    offline = translate_item_offline(source, language, allow_partial=False)  # LOCAL PATCH
     if offline.get("ok"):
         note = offline.get("note")
         return {"ok": True, "text": offline["text"], "cached": False, "source": "game data", **({"note": note} if note else {})}
@@ -401,11 +431,33 @@ async def translate_item_to_english(item_text: str, runner: Runner | None = None
         return {"ok": True, "text": hit, "cached": True, "source": "ai cli", **({"note": note} if note else {})}
 
     if runner is None:
+        from app.config import get_settings
+
+        # LOCAL PATCH: no AI CLI (security patch): the game text table, unknown lines left out
+        if get_settings().cli_provider == "none":
+            partial = translate_item_offline(source, language)
+            if partial.get("ok"):
+                return {"ok": True, "text": partial["text"], "cached": False, "source": "game data",
+                        "dropped": partial.get("dropped") or []}
+            unknown = offline.get("unknown") or []
+            detail = f" Unknown line(s): {' | '.join(unknown[:3])}" if unknown else ""
+            return {
+                "ok": False,
+                "error": (
+                    "Item not in the game text table and AI translation is disabled "
+                    f"(CLI_PROVIDER=none): {offline.get('error')}.{detail}"
+                ),
+            }
         from app.agent import run_cli_oneshot
 
         runner = run_cli_oneshot
     reply = await runner(build_prompt(source), TRANSLATE_TIMEOUT_S)
     if not reply:
+        # LOCAL PATCH: no answer from the AI (quota, no network): the game text table, unknown lines left out
+        partial = translate_item_offline(source, language)
+        if partial.get("ok"):
+            return {"ok": True, "text": partial["text"], "cached": False, "source": "game data",
+                    "dropped": partial.get("dropped") or []}
         return {"ok": False, "error": "The AI CLI did not answer the translation request."}
     translated = normalise_decimal_commas(clean_reply(reply))
     problems = validate_translation(source, translated)

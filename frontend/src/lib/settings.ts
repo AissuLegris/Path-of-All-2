@@ -19,6 +19,13 @@ export interface CliSetting {
    *  Absent until the server restarts after an update from v1.7. */
   models?: Record<string, string>;
   options: { id: string; label: string; installed: boolean }[];
+  /** LOCAL PATCH: native AI (Gemini API / local server). The key itself is never sent back. */
+  native?: {
+    gemini_api_key_set: boolean;
+    gemini_api_model: string;
+    local_ai_url: string;
+    local_ai_model: string;
+  };
 }
 
 export type UiLanguage = "en" | "tr" | "de" | "fr" | "es" | "pt" | "ru" | "ja" | "zh-TW";
@@ -46,7 +53,6 @@ export async function getAppSettings(): Promise<AppSettings> {
 }
 
 export const GITHUB_REPO_URL = "https://github.com/ariftahab/path-of-assistant";
-export const SUPPORT_URL = "https://buymeacoffee.com/ariftahab";
 
 export interface UpdateStatus {
   state: "idle" | "checking" | "up_to_date" | "update_available" | "restart_pending" | "error";
@@ -237,3 +243,7 @@ export const setCliFallback = (provider: string) =>
 
 export const setCliModel = (cli: string, model: string) =>
   saveSettings({ cli_model: { cli, model } });
+
+/** LOCAL PATCH: native AI - key and local server address ("" clears a value). */
+export const setNativeAi = (values: { gemini_api_key?: string; local_ai_url?: string }) =>
+  saveSettings(values);

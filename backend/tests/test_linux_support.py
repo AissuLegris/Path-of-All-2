@@ -11,6 +11,10 @@ from pathlib import Path
 import pytest
 
 from app import client_log, pob_parser, updater
+
+# LOCAL PATCH: the author's installers (installer/) are not part of this install
+_NO_INSTALLER = not (Path(__file__).resolve().parents[2] / "installer" / "build_release.py").is_file()
+_skip_no_installer = pytest.mark.skipif(_NO_INSTALLER, reason="installer/ removed in this install")
 from app.item_compare import character_unavailable
 from app.pob_engine import PobEngine, find_pob2_install, has_luajit_runtime
 from app.pob_engine import worker as pob_worker
@@ -243,6 +247,7 @@ def test_agent_posix_process_group_isolation_and_kill_guard(monkeypatch):
     assert agent._cli_subprocess_kwargs() == {}
 
 
+@_skip_no_installer
 def test_windows_zip_bundle_sets_unix_exec_bits_and_lf_on_sh(tmp_path: Path):
     import zipfile
 
@@ -358,6 +363,7 @@ def test_detect_client_txt_finds_flatpak_steam(monkeypatch, tmp_path: Path):
     assert client_log.detect_client_txt_path() == client_txt
 
 
+@_skip_no_installer
 def test_linux_tar_gz_bundle_sets_executable_bits_and_lf(tmp_path: Path):
     repo_root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(repo_root / "installer"))
@@ -387,6 +393,7 @@ def test_linux_tar_gz_bundle_sets_executable_bits_and_lf(tmp_path: Path):
         assert sh_bytes == b"#!/usr/bin/env bash\necho hi\n"
 
 
+@_skip_no_installer
 def test_linux_shell_scripts_use_lf_and_exist():
     repo_root = Path(__file__).resolve().parents[2]
     for rel in ("launch_app.sh", "stop_app.sh", "installer/setup.sh", "installer/install-linux.sh"):

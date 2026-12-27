@@ -8,7 +8,6 @@ import {
   ExternalLink,
   Github,
   Globe,
-  Heart,
   Loader2,
   RefreshCw,
   RotateCw,
@@ -20,7 +19,6 @@ import OverlaySettingsPanel from "./OverlaySettingsPanel";
 import {
   AppSettings,
   GITHUB_REPO_URL,
-  SUPPORT_URL,
   UiLanguage,
   UpdateResult,
   UpdateStatus,
@@ -31,6 +29,7 @@ import {
   setCliFallback,
   setCliModel,
   setCliProvider,
+  setNativeAi,
   setOpenInAppWindow,
   setPriceCheckEnabled,
   waitForServerRestart,
@@ -59,6 +58,9 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [updating, setUpdating] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateResult | null>(null);
+  // LOCAL PATCH: native AI - what is typed before "Enregistrer"
+  const [geminiKey, setGeminiKey] = useState("");
+  const [localUrl, setLocalUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -303,18 +305,89 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                     ))}
                 </select>
               </div>
-              {(cli.provider === "claude" || cli.fallback === "claude") && (
-                <p className="text-[11px] leading-relaxed text-[#e9cf94]">
-                  Anthropic&apos;s consumer terms do not allow Pro/Max subscriptions to be used
-                  through third-party apps. Use Claude Code with API auth, or at your own risk.
+              {/* LOCAL PATCH: native AI - Gemini key and local server, no agent CLI */}
+              <div className="space-y-2 border-t border-[#3a1e20] pt-3">
+                <label htmlFor="gemini-key" className="text-sm font-semibold text-[#f3e9dc]">
+                  Clé API Gemini {cli.native?.gemini_api_key_set ? "(enregistrée ✓)" : "(gratuite)"}
+                </label>
+                <p className="text-xs text-[#9c8985]">
+                  Crée-la gratuitement sur{" "}
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#e9cf94] underline"
+                  >
+                    aistudio.google.com/apikey
+                  </a>
+                  , colle-la ici puis choisis « Gemini » au-dessus. Elle reste sur ce PC.
                 </p>
-              )}
+                <div className="flex gap-2">
+                  <input
+                    id="gemini-key"
+                    type="password"
+                    autoComplete="off"
+                    placeholder={cli.native?.gemini_api_key_set ? "•••••••• (laisser vide pour garder)" : "AIza..."}
+                    value={geminiKey}
+                    onChange={(e) => setGeminiKey(e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-[#3a1e20] bg-[#120a0b] px-2 py-1 text-xs text-[#f3e9dc]"
+                  />
+                  <button
+                    type="button"
+                    disabled={saving || !geminiKey.trim()}
+                    onClick={() =>
+                      void save(async () => {
+                        const next = await setNativeAi({ gemini_api_key: geminiKey.trim() });
+                        setGeminiKey("");
+                        return next;
+                      })
+                    }
+                    className="rounded border border-[#6b4a2a] px-2 py-1 text-xs text-[#e9cf94] hover:bg-[#1c1112] disabled:opacity-40"
+                  >
+                    Enregistrer
+                  </button>
+                </div>
+                <label htmlFor="local-ai-url" className="block pt-1 text-sm font-semibold text-[#f3e9dc]">
+                  Adresse de l&apos;IA locale
+                </label>
+                <p className="text-xs text-[#9c8985]">
+                  llama.cpp : http://127.0.0.1:8080/v1 · Ollama : http://127.0.0.1:11434/v1 · LM Studio :
+                  http://127.0.0.1:1234/v1
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    id="local-ai-url"
+                    type="text"
+                    value={localUrl ?? cli.native?.local_ai_url ?? ""}
+                    onChange={(e) => setLocalUrl(e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-[#3a1e20] bg-[#120a0b] px-2 py-1 text-xs text-[#f3e9dc]"
+                  />
+                  <button
+                    type="button"
+                    disabled={saving || localUrl === null}
+                    onClick={() =>
+                      void save(async () => {
+                        const next = await setNativeAi({ local_ai_url: (localUrl ?? "").trim() });
+                        setLocalUrl(null);
+                        return next;
+                      })
+                    }
+                    className="rounded border border-[#6b4a2a] px-2 py-1 text-xs text-[#e9cf94] hover:bg-[#1c1112] disabled:opacity-40"
+                  >
+                    Enregistrer
+                  </button>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[#9c8985]">
+                  L&apos;IA n&apos;a accès qu&apos;aux fonctions de l&apos;appli (arbre, wiki, gemmes, build, trade) :
+                  aucun terminal, aucun fichier. Les agents IA en ligne de commande restent bloqués.
+                </p>
+              </div>
             </div>
           )}
 
           {cli && (
             <div className="space-y-3 rounded border border-[#3a1e20] bg-[#090607] p-4">
-              {[cli.provider, cli.fallback].filter(Boolean).map((id) => (
+              {[cli.provider, cli.fallback].filter((id) => id && id !== "none").map((id) => (
                 <CliModelPicker
                   key={id}
                   cli={id}
@@ -510,15 +583,6 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 />
                 {t("settings.check")}
               </button>
-              <a
-                href={SUPPORT_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#b58a42]/80 bg-gradient-to-b from-[#24170c] to-[#150d07] px-3 py-1 text-xs font-semibold text-[#f2d291] transition hover:border-[#ebd094] hover:text-[#fff0c9]"
-              >
-                <Heart className="h-3.5 w-3.5 shrink-0 text-[#dfba78]" />
-                Support
-              </a>
               <a
                 href={GITHUB_REPO_URL}
                 target="_blank"

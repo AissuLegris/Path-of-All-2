@@ -153,9 +153,17 @@ def is_poe_item_text(text: str) -> bool:
     """Quickly detect whether a string contains a PoE 2 Ctrl+C item block (English, Turkish, or other locales)."""
     if SECTION_SEP not in text:
         return False
-    return any(prefix in text for prefix in RARITY_PREFIXES) or any(
+    if any(prefix in text for prefix in RARITY_PREFIXES) or any(
         prefix in text for prefix in ITEM_CLASS_PREFIXES
-    )
+    ):
+        return True
+    # LOCAL PATCH (all languages): any client starts a copy with "<Item Class>: x" then
+    # "<Rarity>: y", whatever the words (":" or the full-width "：" of the CJK clients).
+    lines = [ln.strip() for ln in text.replace("\r\n", "\n").split("\n") if ln.strip()]
+    return len(lines) >= 2 and all(_GENERIC_HEADER_RE.match(ln) for ln in lines[:2])
+
+
+_GENERIC_HEADER_RE = re.compile(r"^[^:：]{1,40}[:：]\s*\S")
 
 
 NOT_AN_ITEM_MESSAGE = (

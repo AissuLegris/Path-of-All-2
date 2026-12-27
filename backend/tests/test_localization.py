@@ -29,8 +29,9 @@ def settings_client(monkeypatch, tmp_path):
     return TestClient(app)
 
 
-def test_ui_language_defaults_to_en_persists_and_rejects_invalid(settings_client):
-    assert settings_client.get("/api/settings").json()["ui_language"] == "en"
+def test_ui_language_defaults_to_fr_persists_and_rejects_invalid(settings_client):
+    # LOCAL PATCH: French version by default
+    assert settings_client.get("/api/settings").json()["ui_language"] == "fr"
 
     for lang in ("tr", "de", "fr", "es", "pt", "ru", "ja", "zh-TW", "en"):
         res = settings_client.put("/api/settings", json={"ui_language": lang})

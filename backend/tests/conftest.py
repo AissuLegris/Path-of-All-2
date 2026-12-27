@@ -17,3 +17,14 @@ def _no_real_pob2_engine(monkeypatch):
     monkeypatch.setattr(pob_engine, "audit_items", lambda build_xml: None)
     monkeypatch.setattr(pob_engine, "try_mods", lambda build_xml, slot, variants: None)
     monkeypatch.setattr(pob_engine, "equip_item", lambda build_xml, item_text, slot: None)
+
+
+@pytest.fixture(autouse=True)
+def _fake_agent_clis_allowed(monkeypatch):
+    """LOCAL PATCH: the upstream tests drive the chat with fake agent CLIs, so the security block
+    (``native_ai.AGENT_CLIS_ALLOWED``, off in the app) is lifted here. test_security_patch.py and
+    test_native_ai.py turn it back off to test the block itself."""
+    from app import native_ai
+
+    monkeypatch.setattr(native_ai, "AGENT_CLIS_ALLOWED", True)
+

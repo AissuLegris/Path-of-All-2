@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from app import native_ai  # LOCAL PATCH: native AI
 from app.config import get_settings
 from app.item_compare import apply_english_metrics, character_unavailable
 from app.item_parser import (
@@ -187,11 +188,22 @@ def _plan_cli_attempts(
     """
     settings = get_settings()
     primary = settings.cli_provider
+    # SECURITY PATCH: with CLI_PROVIDER=none no AI CLI is ever planned or spawned.
+    if primary == "none":
+        return [], []
     fallback = settings.fallback_cli_provider()
     attempts: list[dict[str, Any]] = []
     notes: list[str] = []
     for provider in [primary] + ([fallback] if fallback else []):
         cli_bin = settings.cli_bin_for(provider)
+        # LOCAL PATCH: native AI - only the chat APIs the app calls itself are used; an agent CLI
+        # (a program with a shell) is never started, whatever the settings say (security patch).
+        if native_ai.is_native(provider):
+            bin_path = "native" if native_ai.is_configured(provider) else None
+        elif native_ai.AGENT_CLIS_ALLOWED:
+            bin_path = shutil.which(cli_bin)
+        else:
+            bin_path = None
         if settings.selected_models.get(provider):
             model, route_reason = settings.selected_models[provider], "Manual"
         else:
@@ -200,7 +212,7 @@ def _plan_cli_attempts(
             {
                 "provider": provider,
                 "cli_bin": cli_bin,
-                "bin_path": shutil.which(cli_bin),
+                "bin_path": bin_path,
                 "model": model,
                 "route_reason": route_reason,
             }
@@ -1348,7 +1360,20 @@ def _language_directive(latest_user_text: str) -> str:
     return "Answer in the same language as the user's latest message."
 
 
+def _native_system_prompt(prompt: str) -> str:
+    """LOCAL PATCH: native AI - the tools section speaks of functions, not of a shell."""
+    start = prompt.index("## Your Live PoE 2 Tools")
+    end = prompt.index("## Strict Rules")
+    prompt = prompt[:start] + native_ai.NATIVE_TOOL_NOTE + "\n\n" + prompt[end:]
+    prompt = re.sub(r"^- NEVER modify, create, or delete any files\..*\n", "", prompt, flags=re.M)
+    prompt = prompt.replace("Include clickable Markdown links to the sources you used.", "Include clickable Markdown links to the sources your functions returned.")
+    prompt = prompt.replace("`tree-*` tools, always with `--allocated`", "`tree_*` functions, always with `allocated`")
+    return re.sub(r"`?poe2_tool\.py`?", "your functions", prompt)
+
+
 def _build_system_prompt(sources_mode: str, provider: str = "agy") -> str:
+    if native_ai.is_native(provider):
+        return _native_system_prompt(_build_system_prompt(sources_mode, "agy"))
     mobalytics_hint = (
         ", and especially `site:mobalytics.gg/poe-2/builds` since **+ Mobalytics** mode is ACTIVE (compare against Mobalytics meta builds!)"
         if sources_mode == "full"
@@ -1487,7 +1512,7 @@ async def _run_agy_turn(
         model,
         "--mode",
         "auto",
-        "--dangerously-skip-permissions",
+        # SECURITY PATCH: removed --dangerously-skip-permissions
         "--input-format",
         "stream-json",
         "--output-format",
@@ -1628,8 +1653,11 @@ async def _run_qwen_turn(
     timeout_seconds: int,
     conversation_id: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Execute one turn via Qwen Code (`qwen --output-format stream-json --yolo`)."""
-    cmd = [bin_path, "--output-format", "stream-json", "--yolo"]
+    """Execute one turn via Qwen Code (`qwen --output-format stream-json`).
+
+    SECURITY PATCH: removed --yolo (auto-approval of every tool call).
+    """
+    cmd = [bin_path, "--output-format", "stream-json"]
     if model:
         cmd.extend(["-m", model])
     if conversation_id:
@@ -1952,7 +1980,7 @@ async def _run_claude_turn(
         "stream-json",
         "--verbose",
         "--include-partial-messages",
-        "--dangerously-skip-permissions",
+        # SECURITY PATCH: removed --dangerously-skip-permissions
     ]
     if model:
         cmd.extend(["--model", model])
@@ -2134,7 +2162,8 @@ async def _run_opencode_turn(
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     env.setdefault(
         "OPENCODE_PERMISSION",
-        json.dumps({"*": "allow", "edit": "deny", "write": "deny"}),
+        # SECURITY PATCH: deny every tool by default (was "*": "allow", which included the shell)
+        json.dumps({"*": "deny", "edit": "deny", "write": "deny"}),
     )
 
     try:
@@ -2294,7 +2323,7 @@ async def _run_cursor_turn(
         "--output-format",
         "stream-json",
         "--stream-partial-output",
-        "--force",
+        # SECURITY PATCH: removed --force (auto-approval of commands)
     ]
     if model:
         cmd.extend(["--model", model])
@@ -2434,10 +2463,13 @@ async def _run_copilot_turn(
     timeout_seconds: int,
     conversation_id: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Execute one turn via GitHub Copilot CLI (`copilot --allow-all-tools --allow-all-urls --silent`)."""
+    """Execute one turn via GitHub Copilot CLI (`copilot --silent`).
+
+    SECURITY PATCH: removed --allow-all-tools and --allow-all-urls.
+    """
     del conversation_id
     # No -p: it takes the next argument as the prompt and makes Copilot ignore stdin, where ours goes
-    cmd = [bin_path, "--allow-all-tools", "--allow-all-urls", "--silent"]
+    cmd = [bin_path, "--silent"]
     if model:
         cmd.extend(["--model", model])
 
@@ -2527,9 +2559,12 @@ async def _run_amp_turn(
     timeout_seconds: int,
     conversation_id: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Execute one turn via Sourcegraph Amp CLI (`amp -x --stream-json --dangerously-allow-all`)."""
+    """Execute one turn via Sourcegraph Amp CLI (`amp -x --stream-json`).
+
+    SECURITY PATCH: removed --dangerously-allow-all.
+    """
     del conversation_id
-    cmd = [bin_path, "-x", "--stream-json", "--dangerously-allow-all"]
+    cmd = [bin_path, "-x", "--stream-json"]
     if model:
         cmd.extend(["--model", model])
 
@@ -2681,6 +2716,8 @@ async def _run_goose_turn(
     del conversation_id
     cmd = [bin_path, "run", "--output-format", "stream-json", "-q", "-i", "-"]
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    # SECURITY PATCH: chat-only mode, Goose runs no tools unless the user overrides GOOSE_MODE
+    env.setdefault("GOOSE_MODE", "chat")
     if model:
         env["GOOSE_MODEL"] = model
 
@@ -2860,6 +2897,17 @@ async def _run_cli_turn(
         "timeout_seconds": timeout_seconds,
         "conversation_id": conversation_id,
     }
+    if native_ai.is_native(provider):  # LOCAL PATCH: native AI
+        async for ev in native_ai.run_native_turn(provider, model, prompt, timeout_seconds):
+            yield ev
+        return
+    if not native_ai.AGENT_CLIS_ALLOWED:  # SECURITY PATCH: last guard before any process is started
+        yield {
+            "type": "_turn_error",
+            "message": "Agent CLIs are blocked in this install (security patch).",
+            "streamed_any_delta": False,
+        }
+        return
     if provider == "qwen":
         runner = _run_qwen_turn
     elif provider == "codex":
@@ -2894,6 +2942,21 @@ async def run_cli_oneshot(prompt: str, timeout_seconds: int = 90) -> str | None:
     for att in attempts:
         state: dict[str, Any] = {}
         tokens: list[str] = []
+        if native_ai.is_native(att["provider"]):  # LOCAL PATCH: native AI, plain question, no functions
+            try:
+                async for ev in native_ai.run_native_turn(
+                    att["provider"], att["model"], prompt, timeout_seconds, use_tools=False
+                ):
+                    if ev.get("type") == "_turn_result":
+                        return ev.get("response") or None
+                    if ev.get("type") == "_turn_error":
+                        state["error"] = ev.get("message")
+            except Exception as exc:
+                logger.warning("One-shot %s call failed: %s", att["provider"], exc)
+                continue
+            if _is_quota_error(state.get("error")):
+                _mark_quota_cooldown(att["provider"], att["model"], state.get("error"))
+            continue
         try:
             async for _ev in _stream_cli_attempt(
                 provider=att["provider"],
@@ -2965,7 +3028,7 @@ def _parse_items_for_chat(raw_text: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for text, item in parse_poe2_items_with_text(raw_text):
         items.append(item)
-        offline = translate_item_offline(text)
+        offline = translate_item_offline(text, allow_partial=False)  # LOCAL PATCH: chat lists unknown lines
         if offline.get("source") == "english":
             continue
         english = offline["text"] if offline.get("ok") else english_text_for_metrics(text)
@@ -3300,6 +3363,27 @@ async def _answer_chat_turn(
         return
 
     attempts, attempt_notes = _plan_cli_attempts(latest_user_text, mode, sources_mode)
+    if not attempts and not native_ai.is_native(provider):
+        yield {
+            "type": "error",
+            "message": (
+                "Le chat IA est désactivé. Choisis Gemini (clé gratuite) ou une IA locale dans les "
+                "Paramètres, ou mets CLI_PROVIDER=gemini_api / local_api dans backend/.env. "
+                "Les agents IA en ligne de commande restent bloqués (correctif de sécurité)."
+            ),
+        }
+        return
+    if not attempts:
+        yield {
+            "type": "error",
+            "message": (
+                "Gemini n'a pas de clé : ajoute GEMINI_API_KEY (gratuite sur https://aistudio.google.com/apikey) "
+                "dans backend/.env ou dans les Paramètres."
+                if provider == "gemini_api"
+                else "Aucun serveur d'IA locale configuré (LOCAL_AI_URL)."
+            ),
+        }
+        return
     if not attempts:
         cli_bin = settings.active_cli_bin()
         yield {

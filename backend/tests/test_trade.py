@@ -330,10 +330,11 @@ def test_turkish_unique_and_category_names():
 
 def test_unmatched_filters_are_listed_as_unresolved():
     out = build_trade_query(
-        {"category": "кольцо", "item_name": "Nope", "stats": ["+60 zu maximalem Leben", "+60 to maximum Life"]},
+        # LOCAL PATCH: the German table of this install knows "+60 zu maximalem Leben": a made-up line instead
+        {"category": "кольцо", "item_name": "Nope", "stats": ["+60 qwzx blorp Leben", "+60 to maximum Life"]},
         DATA,
     )
-    assert out["unresolved"] == ["item_name: Nope", "category: кольцо", "stat: +60 zu maximalem Leben"]
+    assert out["unresolved"] == ["item_name: Nope", "category: кольцо", "stat: +60 qwzx blorp Leben"]
     assert len(out["resolved_stats"]) == 1
 
 
@@ -917,7 +918,7 @@ def test_default_cache_path_is_git_ignored_backend_data():
 def test_user_agent_has_the_shape_ggg_asks_for():
     agent = trade.HEADERS["User-Agent"]
     assert re.fullmatch(
-        r"PathOfAssistant/\d+\.\d+\.\d+ \(contact: https://github\.com/ariftahab/path-of-assistant/issues\)", agent
+        r"PathOfAll2/\d+\.\d+\.\d+ \(contact: https://github\.com/AissuLegris/Path-of-All-2/issues\)", agent
     )
     assert "oauth" not in agent.lower() and "@" not in agent
     main_py = (Path(trade.__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")

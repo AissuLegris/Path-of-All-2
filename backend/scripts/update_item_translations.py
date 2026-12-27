@@ -170,7 +170,8 @@ def _paired_names(export: Path, table: str, column: str, language: str) -> dict[
     out: dict[str, str] = {}
     for a, b in zip(en, loc):
         e, l = clean_game_text(str(a.get(column) or "")), clean_game_text(str(b.get(column) or ""))
-        if e and l and e != l and l not in out:
+        # LOCAL PATCH: keep names that are identical in both languages (French "Talismans")
+        if e and l and l not in out:
             out[l] = e
     return out
 
@@ -194,10 +195,44 @@ def build(export: Path, language: str) -> dict:
             continue
         e, l = clean_game_text(str(a.get("Text") or "")), clean_game_text(str(b.get("Text") or ""))
         if e and l and e != l and "{" not in e and len(e) < 60:
-            labels.setdefault(l.rstrip(":： ").strip(), e.rstrip(":： ").strip())
+            key, value = l.rstrip(":： ").strip(), e.rstrip(":： ").strip()
+            # LOCAL PATCH: header labels win over look-alike strings (Korean "Item Rarity" vs "Rarity")
+            if cid in ("ItemDisplayStringClass", "ItemDisplayStringRarity"):
+                labels[key] = value
+            else:
+                labels.setdefault(key, value)
 
     for loc, en in EXTRA_LABELS.get(language, {}).items():
         labels.setdefault(loc, en)
+
+    # LOCAL PATCH: unknown lines - item property lines of ClientStrings: flask recovery, charges,
+    # "Right click to drink...", etc. Templates with numbers, and fixed sentences.
+    display_map: dict[str, str] = {}  # one English text per local text: the plural when the language has one form
+    display_lines: dict[str, str] = {}
+    for a, b in zip(en_cs, loc_cs):
+        cid = str(a.get("Id") or "")
+        if not cid.startswith(("ItemDisplay", "ItemDescription", "ItemPopup")):
+            continue
+        e_raw, l_raw = str(a.get("Text") or ""), str(b.get("Text") or "")
+        if "{{" in e_raw or "{{" in l_raw:
+            continue
+        e, l = clean_game_text(e_raw), clean_game_text(l_raw)
+        if not e or not l or e == l:
+            continue
+        if "{" in e:
+            if "\n" in e or "\n" in l:
+                continue
+            if sorted(re.findall(r"\{\d*\}", e)) != sorted(re.findall(r"\{\d*\}", l)):
+                continue
+            if len(e) > len(display_map.get(l, "")):
+                display_map[l] = e
+        else:
+            e_lines, l_lines = e.split("\n"), l.split("\n")
+            if len(e_lines) == len(l_lines):
+                for el, ll in zip(e_lines, l_lines):
+                    if el.strip() and ll.strip():
+                        display_lines.setdefault(ll.strip(), el.strip())
+    display = sorted(([l, e] for l, e in display_map.items()), key=lambda p: -len(p[0]))
 
     return {
         "language": language,
@@ -208,6 +243,8 @@ def build(export: Path, language: str) -> dict:
         "base_types": _paired_names(export, "BaseItemTypes", "Name", language),
         "words": _paired_names(export, "Words", "Text2", language),
         "labels": labels,
+        "display_templates": display,
+        "display_lines": display_lines,
     }
 
 

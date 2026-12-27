@@ -212,6 +212,15 @@ def main() -> int:
                 _reply(json.loads(lua.call("poa_gems", "")))
             elif op == "skills":
                 _reply(json.loads(lua.call("poa_skills", "")))
+            elif op == "mod_impact":  # LOCAL PATCH: what each line of a compared item gives
+                arg = json.dumps({"item": str(req.get("item") or ""), "slot": req.get("slot")})
+                _reply(json.loads(lua.call("poa_mod_impact", arg)))
+            elif op == "mod_pool":  # LOCAL PATCH: crafting
+                arg = json.dumps({k: req.get(k) for k in ("slot", "base", "item_level")})
+                _reply(json.loads(lua.call("poa_mod_pool", arg)))
+            elif op == "best_nodes":  # LOCAL PATCH: best passive points
+                arg = json.dumps({k: req.get(k) for k in ("max_distance", "paths", "budget_s")})
+                _reply(json.loads(lua.call("poa_best_nodes", arg)))
             elif op == "try_mods":
                 arg = json.dumps({"slot": str(req.get("slot") or ""), "variants": req.get("variants") or []})
                 _reply(json.loads(lua.call("poa_try_mods", arg)))

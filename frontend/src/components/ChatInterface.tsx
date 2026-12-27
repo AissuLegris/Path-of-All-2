@@ -9,7 +9,6 @@ import {
   ClipboardPaste,
   ExternalLink,
   FolderKanban,
-  Heart,
   ImagePlus,
   Layers,
   Link2,
@@ -30,6 +29,7 @@ import {
   Swords,
   Trash2,
   X,
+  Hammer,
 } from "lucide-react";
 import {
   AttachedBuildElement,
@@ -69,10 +69,12 @@ import ChatItemComparison from "./ChatItemComparison";
 import ChatToolbar from "./ChatToolbar";
 import ItemPasteModal from "./ItemPasteModal";
 import SettingsModal from "./SettingsModal";
-import { SUPPORT_URL, checkForUpdates, registerAutoUpdateOnClose } from "@/lib/settings";
+import { checkForUpdates, registerAutoUpdateOnClose } from "@/lib/settings";
 import MarkdownRenderer from "./MarkdownRenderer";
 import { DRAG_MIME } from "./MobalyticsPanel";
 import PassiveTreeCanvas from "./PassiveTreeCanvas";
+import BestNodesPanel from "./BestNodesPanel";
+import CraftPanel from "./CraftPanel";
 import SkillsGrid from "./SkillsGrid";
 import { resourceWarnings } from "@/lib/resourceWarnings";
 import { useI18n } from "@/lib/i18n";
@@ -109,7 +111,7 @@ function isBuildSource(text: string): boolean {
   );
 }
 
-type WorkspaceTab = "equipment" | "skills" | "tree";
+type WorkspaceTab = "equipment" | "skills" | "tree" | "craft";
 
 const EMPTY_MEMORY: CharacterMemory = {
   class_name: "",
@@ -313,6 +315,9 @@ export default function ChatInterface() {
   const { t } = useI18n();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // LOCAL PATCH: best passive points - the path shown in green on the tree
+  const [suggestedNodeIds, setSuggestedNodeIds] = useState<string[]>([]);
+  useEffect(() => setSuggestedNodeIds([]), [activeSessionId]);
   const [activeEnvKey, setActiveEnvKey] = useState("general");
   const [activeEnvTitle, setActiveEnvTitle] = useState("General");
   const [activeTitle, setActiveTitle] = useState("New Build Session");
@@ -1512,6 +1517,18 @@ export default function ChatInterface() {
                 <Network className="h-3.5 w-3.5" />
                 {t("nav.passive_tree")}
               </button>
+              {/* LOCAL PATCH: crafting assistant */}
+              <button
+                onClick={() => setWorkspaceTab("craft")}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition ${
+                  workspaceTab === "craft"
+                    ? "border border-[#7a5828] bg-[#1e130b] text-[#f3dca4]"
+                    : "text-[#9c8985] hover:text-[#f3e9dc]"
+                }`}
+              >
+                <Hammer className="h-3.5 w-3.5" />
+                Craft
+              </button>
               {zoneChip}
             </div>
 
@@ -1551,7 +1568,9 @@ export default function ChatInterface() {
 
           {/* Görsel Build Sahnesi */}
           <div className="flex-1 overflow-y-auto px-4 py-2">
-            {workspaceTab === "tree" ? (
+            {workspaceTab === "craft" ? (
+              <CraftPanel sessionId={loadedBuild ? activeSessionId : null} />
+            ) : workspaceTab === "tree" ? (
               <div className="space-y-3">
                 <PassiveTreeCanvas
                   key={`${treeClass}:${treeAscendancy}`}
@@ -1559,19 +1578,9 @@ export default function ChatInterface() {
                   ascendancy={treeAscendancy}
                   selectedIds={activeVariant?.passives?.selected_ids || []}
                   onSelectElement={attachElement}
+                  suggestedIds={suggestedNodeIds}
                 />
-                <div className="flex justify-center pb-2 pt-1">
-                  <a
-                    href={SUPPORT_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-md border border-[#b58a42]/80 bg-gradient-to-b from-[#24170c] to-[#150d07] px-4 py-1.5 text-xs font-semibold text-[#f2d291] shadow-[0_0_18px_rgba(223,186,120,0.14)] transition hover:border-[#ebd094] hover:from-[#2f1e0f] hover:to-[#1d120a] hover:text-[#fff0c9] hover:shadow-[0_0_24px_rgba(223,186,120,0.26)]"
-                    title="Support Path of Assistant (Buy me a coffee)"
-                  >
-                    <Heart className="h-3.5 w-3.5 shrink-0 text-[#dfba78]" />
-                    <span>Support Path of Assistant</span>
-                  </a>
-                </div>
+                {loadedBuild && <BestNodesPanel sessionId={activeSessionId} onHighlight={setSuggestedNodeIds} />}
               </div>
             ) : !loadedBuild || !activeVariant ? (
               <div className="flex h-full flex-col items-center justify-center text-center">
@@ -1817,18 +1826,6 @@ export default function ChatInterface() {
                   />
                 )}
 
-                <div className="mt-1.5 flex justify-center pb-1">
-                  <a
-                    href={SUPPORT_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-md border border-[#b58a42]/80 bg-gradient-to-b from-[#24170c] to-[#150d07] px-4 py-1.5 text-xs font-semibold text-[#f2d291] shadow-[0_0_18px_rgba(223,186,120,0.14)] transition hover:border-[#ebd094] hover:from-[#2f1e0f] hover:to-[#1d120a] hover:text-[#fff0c9] hover:shadow-[0_0_24px_rgba(223,186,120,0.26)]"
-                    title="Support Path of Assistant (Buy me a coffee)"
-                  >
-                    <Heart className="h-3.5 w-3.5 shrink-0 text-[#dfba78]" />
-                    <span>Support Path of Assistant</span>
-                  </a>
-                </div>
               </div>
             )}
           </div>
@@ -1957,16 +1954,6 @@ export default function ChatInterface() {
                       {memSummary ? `Memory: ${memSummary}` : "Memory"}
                     </span>
                   </button>
-                  <a
-                    href={SUPPORT_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#b58a42]/80 bg-gradient-to-b from-[#24170c] to-[#150d07] px-3 py-1 text-xs font-semibold text-[#f2d291] transition hover:border-[#ebd094] hover:text-[#fff0c9]"
-                    title="Support Path of Assistant (Buy me a coffee)"
-                  >
-                    <Heart className="h-3.5 w-3.5 shrink-0 text-[#dfba78]" />
-                    <span>Support</span>
-                  </a>
                   <button
                     onClick={() => setSettingsOpen(true)}
                     className="relative inline-flex items-center gap-1 rounded border border-[#3a1e20] bg-[#130a0b] px-2 py-1 text-xs text-[#d1c5be] transition hover:border-[#9a2c2c] hover:text-[#f3e9dc]"

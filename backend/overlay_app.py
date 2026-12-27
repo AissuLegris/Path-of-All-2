@@ -195,6 +195,30 @@ def _validate_hotkey(vk: Any, mods: Any, label: Any) -> Hotkey:
     return (vk_i, mods_i, text)
 
 
+def _load_sizes(path: Path) -> dict[str, tuple[int, int]]:
+    """LOCAL PATCH: resizable panels — user sizes per mode, saved in overlay_settings.json."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8")).get("panel_sizes") or {}
+        return {m: (int(v[0]), int(v[1])) for m, v in raw.items() if m in ("compare", "drawer")}
+    except Exception:
+        return {}
+
+
+def _save_sizes(path: Path, sizes: dict[str, tuple[int, int]]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        data["panel_sizes"] = {m: [w, h] for m, (w, h) in sizes.items()}
+        path.write_text(json.dumps(data), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Could not save overlay panel sizes: %s", exc)
+
+
 def _load_hotkey(path: Path) -> Hotkey:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))["hotkey"]
@@ -632,6 +656,10 @@ class OverlayController:
         self._hotkey: Hotkey = _load_hotkey(SETTINGS_PATH)
         # While the settings panel is listening for a new key, release the old one so it can be picked again.
         self._hotkey_paused = False
+        # LOCAL PATCH: resizable panels
+        self._sizes: dict[str, tuple[int, int]] = _load_sizes(SETTINGS_PATH)
+        # LOCAL PATCH: hold Ctrl to make a locked Mini HUD clickable
+        self._peek = False
 
     def attach_window(self, window: Any) -> None:
         self.window = window
@@ -652,7 +680,7 @@ class OverlayController:
             return
         ex_style = _user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         ex_style |= WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
-        if self._click_through and self._mode == "mini":
+        if self._click_through and self._mode == "mini" and not self._peek:
             ex_style |= WS_EX_TRANSPARENT
         else:
             ex_style &= ~WS_EX_TRANSPARENT
@@ -682,7 +710,7 @@ class OverlayController:
 
     def _anchor_geometry(self, mode: str, *, physical: bool = False) -> tuple[int, int, int, int]:
         left, top, right, bottom = _get_screen_work_area()
-        base_w, base_h = MODE_GEOMETRY.get(mode, MODE_GEOMETRY["mini"])
+        base_w, base_h = self._sizes.get(mode) or MODE_GEOMETRY.get(mode, MODE_GEOMETRY["mini"])
         scale = self._get_dpi_scale() if physical else 1.0
         w = int(round(base_w * scale))
         h = int(round(base_h * scale))
@@ -843,6 +871,55 @@ class OverlayController:
                     self._apply_win32_styles(ensure_visible=True)
         return {"auto_hide_outside_poe2": self._auto_hide_outside_poe2}
 
+    # LOCAL PATCH: resizable panels (drawer and compare)
+    PANEL_LIMITS = {"compare": ((320, 1400), (260, 1600)), "drawer": ((340, 1400), (360, 1600))}
+
+    def get_panel_sizes(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for m in self.PANEL_LIMITS:
+            w, h = self._sizes.get(m) or MODE_GEOMETRY[m]
+            out[m] = {"width": w, "height": h, "default_width": MODE_GEOMETRY[m][0], "default_height": MODE_GEOMETRY[m][1]}
+        return out
+
+    def _reapply_panel(self, mode: str) -> None:
+        if self._mode != mode or self.window is None:
+            return
+        try:
+            if IS_WINDOWS and self._ensure_hwnd():
+                self._apply_win32_geometry(mode)
+            else:
+                _x, _y, w, h = self._anchor_geometry(mode, physical=False)
+                self.window.resize(w, h)
+        except Exception as exc:
+            logger.warning("Panel resize (%s) failed: %s", mode, exc)
+
+    def set_panel_size(self, mode: str, width: Any, height: Any) -> dict[str, Any]:
+        if mode not in self.PANEL_LIMITS:
+            return self.get_panel_sizes()
+        try:
+            w, h = int(width), int(height)
+        except (TypeError, ValueError):
+            return self.get_panel_sizes()
+        (wmin, wmax), (hmin, hmax) = self.PANEL_LIMITS[mode]
+        w, h = max(wmin, min(wmax, w)), max(hmin, min(hmax, h))
+        self._remember_user_position()
+        self._sizes[mode] = (w, h)
+        _save_sizes(SETTINGS_PATH, self._sizes)
+        self._reapply_panel(mode)
+        return self.get_panel_sizes()
+
+    def get_anchor_side(self) -> dict[str, Any]:
+        """LOCAL PATCH: which side edge stays put when a panel grows (the resize handles go on the other one)."""
+        return {"side": self._anchor[2] if self._anchor else "right"}
+
+    def reset_panel_size(self, mode: str) -> dict[str, Any]:
+        if mode in self._sizes:
+            self._remember_user_position()
+            del self._sizes[mode]
+            _save_sizes(SETTINGS_PATH, self._sizes)
+            self._reapply_panel(mode)
+        return self.get_panel_sizes()
+
     def compare_clipboard_now(self, source: str = "hotkey") -> dict[str, Any]:
         text = _read_clipboard_text().strip()
         if not text or not is_poe_item_text(text):
@@ -876,10 +953,6 @@ class OverlayController:
 
     def open_full_workspace(self) -> dict[str, Any]:
         webbrowser.open(self.base_url)
-        return {"ok": True}
-
-    def open_support_url(self) -> dict[str, Any]:
-        webbrowser.open("https://buymeacoffee.com/ariftahab")
         return {"ok": True}
 
     def close_overlay(self) -> dict[str, Any]:
@@ -1035,7 +1108,8 @@ class OverlayController:
                     {"raw_text": text, "source": "clipboard"},
                     timeout=5.0,
                 )
-                if resp and self._mode == "mini":
+                # LOCAL PATCH: sale queue - a copy queued for sale does not open the compare popup
+                if resp and not resp.get("queued") and self._mode == "mini":
                     self.set_mode("compare", activate=False)
             except Exception as exc:
                 logger.debug("Clipboard compare failed: %s", exc)
@@ -1065,6 +1139,15 @@ class OverlayController:
                             self._last_clip_at = now
                             logger.info("Detected PoE 2 Ctrl+C item in clipboard (%d chars)", len(text))
                             self._clip_compare_queue.put(text)
+
+                # LOCAL PATCH: hold Ctrl to make a locked Mini HUD clickable (so its lock can be clicked off)
+                if IS_WINDOWS and self._click_through and self._mode == "mini":
+                    held = bool(_user32.GetAsyncKeyState(0x11) & 0x8000)
+                    if held != self._peek:
+                        self._peek = held
+                        self._apply_win32_styles()
+                elif self._peek:
+                    self._peek = False
 
                 # 2. Optional auto-hide when Path of Exile 2 is not focused
                 if self._auto_hide_outside_poe2 and self._visible and self.window is not None:
@@ -1125,9 +1208,6 @@ class OverlayBridge:
     def open_full_workspace(self) -> dict[str, Any]:
         return self._c.open_full_workspace()
 
-    def open_support_url(self) -> dict[str, Any]:
-        return self._c.open_support_url()
-
     def get_hotkey(self) -> dict[str, Any]:
         return self._c.get_hotkey()
 
@@ -1139,6 +1219,18 @@ class OverlayBridge:
 
     def pause_hotkey(self, paused: bool) -> dict[str, Any]:
         return self._c.pause_hotkey(paused)
+
+    def get_panel_sizes(self) -> dict[str, Any]:
+        return self._c.get_panel_sizes()
+
+    def set_panel_size(self, mode: str, width: int, height: int) -> dict[str, Any]:
+        return self._c.set_panel_size(mode, width, height)
+
+    def reset_panel_size(self, mode: str) -> dict[str, Any]:
+        return self._c.reset_panel_size(mode)
+
+    def get_anchor_side(self) -> dict[str, Any]:
+        return self._c.get_anchor_side()
 
     def hide_overlay(self) -> dict[str, Any]:
         return self._c.toggle_visible()

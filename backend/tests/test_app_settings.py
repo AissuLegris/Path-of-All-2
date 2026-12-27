@@ -141,3 +141,47 @@ def test_agy_model_saved_by_v1_7_is_kept_until_changed(client):
     assert app_settings.get_settings().cli_provider == "agy"  # the removed Gemini CLI is ignored
     assert _pick(client, "claude", "opus") == {"agy": "old", "claude": "opus"}
     assert _pick(client, "agy", "") == {"claude": "opus"}
+
+
+def test_agent_clis_cannot_be_chosen_only_safe_ai(monkeypatch, tmp_path):
+    """SECURITY PATCH: an agent CLI (a program with a shell) can never be chosen, from the saved file or the page."""
+    from app import native_ai
+
+    monkeypatch.setattr(native_ai, "AGENT_CLIS_ALLOWED", False)
+    monkeypatch.setattr(trade_price, "SETTINGS_FILE", tmp_path / "data" / "app_settings.json")
+    trade_price.SETTINGS_FILE.parent.mkdir(parents=True)
+    trade_price.SETTINGS_FILE.write_text('{"cli_provider": "claude", "cli_fallback_provider": "codex"}', encoding="utf-8")
+    cfg = Settings(_env_file=None, cli_provider="agy")
+    monkeypatch.setattr(app_settings, "get_settings", lambda: cfg)
+    monkeypatch.setattr("app.native_ai.get_settings", lambda: cfg)
+    app_settings.apply_saved_cli_choices()
+    assert cfg.cli_provider == "none" and cfg.fallback_cli_provider() is None
+    app = FastAPI()
+    app.include_router(app_settings.router)
+    client = TestClient(app)
+    assert client.put("/api/settings", json={"cli_provider": "claude"}).status_code == 403
+    assert client.put("/api/settings", json={"cli_fallback_provider": "codex"}).status_code == 403
+    options = {o["id"] for o in client.get("/api/settings").json()["cli"]["options"]}
+    assert options == {"none", "gemini_api", "local_api"}
+
+
+def test_gemini_needs_its_key_and_the_key_is_never_sent_back(monkeypatch, tmp_path):
+    """LOCAL PATCH: native AI - Gemini is chosen once its key is saved; the page only learns that a key exists."""
+    from app import native_ai
+
+    monkeypatch.setattr(native_ai, "AGENT_CLIS_ALLOWED", False)
+    monkeypatch.setattr(trade_price, "SETTINGS_FILE", tmp_path / "data" / "app_settings.json")
+    cfg = Settings(_env_file=None, cli_provider="none")
+    monkeypatch.setattr(app_settings, "get_settings", lambda: cfg)
+    monkeypatch.setattr("app.native_ai.get_settings", lambda: cfg)
+    app = FastAPI()
+    app.include_router(app_settings.router)
+    client = TestClient(app)
+    assert client.put("/api/settings", json={"cli_provider": "gemini_api"}).status_code == 409  # no key yet
+    res = client.put("/api/settings", json={"gemini_api_key": "AIzaTestKey123", "cli_provider": "gemini_api"})
+    assert res.status_code == 200
+    body = res.json()["cli"]
+    assert body["provider"] == "gemini_api" and body["native"]["gemini_api_key_set"] is True
+    assert "AIzaTestKey123" not in res.text
+    assert json.loads(trade_price.SETTINGS_FILE.read_text(encoding="utf-8"))["gemini_api_key"] == "AIzaTestKey123"
+    assert client.put("/api/settings", json={"local_ai_url": "file:///etc/passwd"}).status_code == 422

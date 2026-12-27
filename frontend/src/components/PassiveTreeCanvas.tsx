@@ -15,6 +15,8 @@ interface PassiveTreeCanvasProps {
   ascendancy: string;
   selectedIds: string[];
   onSelectElement: (el: AttachedBuildElement) => void;
+  /** LOCAL PATCH: best passive points - the suggested path, drawn in green */
+  suggestedIds?: string[];
 }
 
 let cachedLayout: {
@@ -29,6 +31,7 @@ export default function PassiveTreeCanvas({
   ascendancy,
   selectedIds,
   onSelectElement,
+  suggestedIds,
 }: PassiveTreeCanvasProps) {
   const { lang, t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -58,6 +61,7 @@ export default function PassiveTreeCanvas({
   });
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const suggestedSet = useMemo(() => new Set(suggestedIds || []), [suggestedIds]);
 
   const nodeMap = useMemo(() => {
     const map = new Map<string, TreeLayoutNode>();
@@ -151,6 +155,28 @@ export default function PassiveTreeCanvas({
       ctx.restore();
     }
 
+    // LOCAL PATCH: best passive points - the suggested path in green
+    if (suggestedSet.size > 0) {
+      ctx.save();
+      ctx.shadowColor = "rgba(110, 231, 150, 0.8)";
+      ctx.shadowBlur = 8;
+      ctx.lineWidth = Math.max(1.8, scale * 32);
+      ctx.strokeStyle = "#6ee796";
+      ctx.beginPath();
+      for (const [aId, bId] of layout.edges) {
+        const inA = suggestedSet.has(aId) || selectedSet.has(aId);
+        const inB = suggestedSet.has(bId) || selectedSet.has(bId);
+        if (!(inA && inB) || !(suggestedSet.has(aId) || suggestedSet.has(bId))) continue;
+        const a = nodeMap.get(aId);
+        const b = nodeMap.get(bId);
+        if (!a || !b) continue;
+        ctx.moveTo(toScreenX(a.x), toScreenY(a.y));
+        ctx.lineTo(toScreenX(b.x), toScreenY(b.y));
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 3. Draw center PoE emblem ring
     const centerSx = toScreenX(0);
     const centerSy = toScreenY(0);
@@ -183,7 +209,13 @@ export default function PassiveTreeCanvas({
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
 
-      if (isSel) {
+      if (suggestedSet.has(n.id)) {
+        ctx.fillStyle = "#6ee796";
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+      } else if (isSel) {
         ctx.fillStyle = n.t === "keystone" ? "#ffdf85" : "#f0c665";
         ctx.fill();
         ctx.lineWidth = 1.2;
@@ -206,7 +238,7 @@ export default function PassiveTreeCanvas({
         ctx.fill();
       }
     }
-  }, [layout, nodeMap, selectedSet]);
+  }, [layout, nodeMap, selectedSet, suggestedSet]);
 
   const centerOnBuild = useCallback(() => {
     if (!layout) return;

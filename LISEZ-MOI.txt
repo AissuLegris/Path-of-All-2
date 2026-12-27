@@ -1,0 +1,75 @@
+PATH OF ASSISTANT - version securisee (Path of Exile 2)
+======================================================
+
+C'est quoi ?
+- Un overlay qui reste au-dessus de Path of Exile 2. Tu fais Ctrl+C sur un objet en jeu :
+  il le compare a ce que tu portes, avec le DPS et la defense exacts calcules par
+  Path of Building 2.
+- Un bouton "Valeur marché" qui estime le prix de l'objet sur le site de trade officiel.
+- Fonctionne avec le jeu dans toutes ses langues : francais, anglais, allemand, espagnol,
+  portugais, russe, thai, japonais, coreen, chinois traditionnel, turc (traduction tiree des
+  fichiers du jeu, sans IA).
+- Base sur le projet open source ariftahab/path-of-assistant (licence MIT, voir LICENSE),
+  modifie pour ne lancer AUCUN agent IA (details : CORRECTIF-SECURITE.md).
+- Interface en francais par defaut (langue modifiable dans les Parametres de l'appli).
+- Chat IA optionnel et gratuit : Gemini (cle Google gratuite) ou une IA locale sur ton PC
+  (voir "Chat IA gratuit" plus bas). Sans reglage, le chat IA reste coupe.
+
+Ce qu'il te faut (Windows 10 ou 11)
+1. Python 3.11 ou plus : python.org > Downloads. Pendant l'installation, coche
+   "Add python.exe to PATH".
+2. Path of Building 2 : sur GitHub, PathOfBuildingCommunity/PathOfBuilding-PoE2 > Releases >
+   derniere version > le fichier "Setup .exe". Garde l'emplacement par defaut.
+   (Pas la version "Portable" : elle ne serait pas detectee.)
+Node.js n'est PAS necessaire : l'interface et la table francaise sont deja incluses.
+
+Installation (5 minutes)
+1. Dezippe le dossier ou tu veux, par exemple dans Documents.
+2. Ouvre ce dossier, clic droit dans le vide > "Ouvrir dans le Terminal" (PowerShell), puis tape :
+      powershell -NoProfile -ExecutionPolicy Bypass -File .\installer-securise.ps1
+   Le script installe les dependances Python, verrouille la config sans IA et lance les tests.
+   Le resultat est dans install-log.txt. (Si tu as Claude Desktop, il y ajoute aussi les
+   outils "poe2-oracle" ; sinon il passe cette etape.)
+3. Ouvre Path of Building 2, importe ton personnage (onglet Import/Export Build),
+   puis Ctrl+S pour l'enregistrer.
+
+Utilisation
+1. Double-clic sur launch_overlay.vbs : une petite barre apparait en haut de l'ecran.
+2. Dans l'overlay, onglet "Build & HUD" > "Refresh PoB2" pour charger ton build (la premiere fois).
+3. En jeu, Ctrl+C sur un objet : la comparaison s'affiche (vs. l'objet porte au meme emplacement).
+4. Bouton "Valeur marché : le vendre ?" : prix le plus bas et prix typique, avec un verdict.
+   Ce sont des prix demandes, pas des ventes. Un objet non identifie ne peut pas etre estime.
+5. Onglet "Ventes" : active "Mode vente", puis fais Ctrl+C sur les objets de ton inventaire.
+   Ils s'ajoutent a une liste triee par valeur, avec un lien vers le site de trade et un bouton
+   "Actualiser". Coupe le mode vente pour revenir a la comparaison classique.
+6. Touche pour ouvrir/fermer le panneau : a regler dans les parametres de l'overlay
+   (celle par defaut est pensee pour un clavier anglais).
+7. Taille : tire sur les bords ou le coin du bas du panneau pour le redimensionner, ou regle-la
+   dans l'onglet "Build & HUD" (bouton "Par defaut" pour revenir a l'origine).
+8. Cadenas du mini HUD : il laisse passer les clics vers le jeu. Pour le retirer, maintiens Ctrl
+   et clique sur le cadenas (ou appuie sur la touche du panneau).
+
+Chat IA gratuit (optionnel)
+- Gemini : cree une cle gratuite sur https://aistudio.google.com/apikey (compte Google).
+  Lance launch_app.vbs > Parametres (roue dentee) > colle la cle dans "Cle API Gemini" >
+  Enregistrer, puis choisis "Gemini (cle API gratuite)" dans la liste du haut.
+  L'onglet "IA rapide" de l'overlay et le chat de l'appli l'utilisent ensuite.
+  Version gratuite : nombre de questions limite par jour ; Google peut utiliser les
+  echanges pour ameliorer ses modeles (n'y mets rien de personnel).
+- IA locale : lance llama.cpp (llama-server), Ollama ou LM Studio, mets son adresse dans
+  "Adresse de l'IA locale" puis choisis "IA locale". Rien ne sort de ton PC.
+- Tu peux mettre l'une en principal et l'autre en secours (si le quota Gemini est atteint).
+- Securite : l'IA ne peut qu'appeler les fonctions de l'appli (arbre passif, wiki, gemmes,
+  build PoB2, trade). Aucun terminal, aucun fichier, aucun agent IA en ligne de commande.
+
+A retenir
+- Apres chaque changement de stuff ou de passifs : dans PoB2, reimporte ton perso puis Ctrl+S.
+  L'overlay se met a jour tout seul en moins de 5 secondes.
+- Mise a jour (apres un correctif recu) : double-clic sur mise-a-jour.vbs. Il teste, reconstruit
+  l'interface si besoin et relance l'overlay. Le bilan s'affiche a la fin.
+- Pour tout arreter : powershell -NoProfile -ExecutionPolicy Bypass -File .\stop_app.ps1
+- Interface complete (arbre passif, equipement) : double-clic sur launch_app.vbs.
+- Apres un gros patch du jeu, si des objets ne se traduisent plus : installe Node.js et lance
+  toutes-les-langues.ps1 (jeu installe via Steam) pour regenerer les tables de traduction.
+- filtre-ours-regles.txt : regles de filtre pour un build Druide Ours (Rampage). A adapter a
+  ton build avant de les coller dans poe2filter.com (onglet Custom Rules > Insert At Top).

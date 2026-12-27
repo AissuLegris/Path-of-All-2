@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import {
   CheckCircle2,
   Clipboard,
+  Coins,
   Eye,
   EyeOff,
   GripVertical,
-  Heart,
   Loader2,
   Lock,
   MapPin,
@@ -20,6 +21,7 @@ import {
   Shield,
   Square,
   Swords,
+  Trash2,
   Undo2,
   Unlock,
   X,
@@ -27,6 +29,8 @@ import {
 import {
   AttachedBuildElement,
   ClientLogState,
+  ItemValueResult,
+  SellQueueState,
   MobalyticsBuild,
   OverlayComparisonResult,
   OverlayPreferences,
@@ -39,6 +43,13 @@ import {
   equipOverlayItem,
   getOverlayEventsUrl,
   getOverlayState,
+  listLocalPoB2Builds,
+  priceOverlayItem,
+  clearSellQueue,
+  getSellQueue,
+  refreshSellQueue,
+  removeSellItem,
+  setSellMode,
   stopChatTurn,
   streamChat,
   syncLocalPoB2Build,
@@ -46,13 +57,16 @@ import {
   updateOverlayConfig,
 } from "@/lib/api";
 import { DrawerHotkey, hotkeyFromEvent } from "@/lib/hotkey";
-import { SUPPORT_URL } from "@/lib/settings";
 import ComparisonCard from "./ComparisonCard";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
+import { useTr } from "@/lib/i18n";
+import { getAppSettings, setPriceCheckEnabled } from "@/lib/settings";
+import ModImpactPanel from "./ModImpactPanel";
+import CompareHistory, { CompareHistoryEntry } from "./CompareHistory";
 
 type OverlayMode = "mini" | "compare" | "drawer";
-type DrawerTab = "compare" | "chat" | "build";
+type DrawerTab = "compare" | "chat" | "build" | "sell"; // LOCAL PATCH: sale queue adds "sell"
 
 interface OverlayChatMsg {
   id: string;
@@ -69,14 +83,29 @@ interface PyWebViewBridge {
   set_auto_compare?: (enabled: boolean) => Promise<unknown>;
   set_auto_hide?: (enabled: boolean) => Promise<unknown>;
   compare_clipboard_now?: () => Promise<{ ok: boolean; reason?: string }>;
-  open_support_url?: () => Promise<unknown>;
   get_hotkey?: () => Promise<HotkeyResult>;
   set_hotkey?: (vk: number, mods: number, label: string) => Promise<HotkeyResult>;
   reset_hotkey?: () => Promise<HotkeyResult>;
   pause_hotkey?: (paused: boolean) => Promise<unknown>;
   hide_overlay?: () => Promise<unknown>;
   close_overlay?: () => Promise<unknown>;
+  // LOCAL PATCH: resizable panels
+  get_panel_sizes?: () => Promise<PanelSizes>;
+  set_panel_size?: (mode: PanelMode, width: number, height: number) => Promise<PanelSizes>;
+  reset_panel_size?: (mode: PanelMode) => Promise<PanelSizes>;
+  get_anchor_side?: () => Promise<{ side: "left" | "right" }>;
 }
+
+type PanelMode = "drawer" | "compare";
+type PanelSizes = Record<
+  PanelMode,
+  { width: number; height: number; default_width: number; default_height: number }
+>;
+const PANEL_LIMITS: Record<PanelMode, { w: [number, number]; h: [number, number] }> = {
+  drawer: { w: [340, 1400], h: [360, 1600] },
+  compare: { w: [320, 1400], h: [260, 1600] },
+};
+
 
 interface HotkeyResult {
   ok: boolean;
@@ -109,6 +138,20 @@ export default function OverlayHUD() {
   const [isCapturingKey, setIsCapturingKey] = useState(false);
   const [mode, setModeState] = useState<OverlayMode>("mini");
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("compare");
+  // LOCAL PATCH: French version - tr("English", "Français"); T is the same, safe inside callbacks
+  const tr = useTr();
+  const trRef = useRef(tr);
+  trRef.current = tr;
+  const T = useCallback((en: string, fr: string) => trRef.current(en, fr), []);
+  // LOCAL PATCH: interface haut - text shown in the mini HUD while a button is hovered
+  const [hoverHint, setHoverHint] = useState<string | null>(null);
+  const hint = (text: string, detail?: string) => ({
+    title: detail ?? text,
+    onMouseEnter: () => setHoverHint(text),
+    onMouseLeave: () => setHoverHint(null),
+    onFocus: () => setHoverHint(text),
+    onBlur: () => setHoverHint(null),
+  });
 
   const [state, setState] = useState<OverlayStateResponse | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
@@ -123,9 +166,91 @@ export default function OverlayHUD() {
   // Comparison state
   const [comparison, setComparison] = useState<OverlayComparisonResult | null>(null);
   const [comparisonRaw, setComparisonRaw] = useState<string>("");
+  // LOCAL PATCH: compared items ranked by gain (kept for this browser, per build)
+  const [compareHistory, setCompareHistory] = useState<CompareHistoryEntry[]>([]);
+  useEffect(() => {
+    const ch = comparison?.deltas?.character;
+    if (!comparison || !ch || !comparison.matched_slot || !comparisonRaw) return;
+    const pct = (a?: number, b?: number) => (a && b ? (a / b - 1) * 100 : null);
+    const dpsPct = ch.dps_pct ?? null;
+    const ehpPct = pct(ch.ehp_after, ch.ehp_before);
+    const name = comparison.candidate?.name || comparison.candidate?.base_type || "?";
+    const entry: CompareHistoryEntry = {
+      key: `${comparison.matched_slot}|${comparisonRaw.length}|${name}`,
+      name,
+      slot: comparison.matched_slot,
+      slotLabel: comparison.matched_slot_label || comparison.matched_slot,
+      dpsPct,
+      ehpPct,
+      score: (dpsPct ?? 0) + (ehpPct ?? 0),
+      raw: comparisonRaw,
+      at: Date.now(),
+    };
+    setCompareHistory((prev) => [entry, ...prev.filter((e) => e.key !== entry.key)].slice(0, 30));
+  }, [comparison, comparisonRaw]);
   const [manualPaste, setManualPaste] = useState<string>("");
   const [compareError, setCompareError] = useState<string>("");
   const [isComparing, setIsComparing] = useState<boolean>(false);
+  // LOCAL PATCH: market value of the compared item
+  const [itemValue, setItemValue] = useState<ItemValueResult | null>(null);
+  const [isPricing, setIsPricing] = useState<boolean>(false);
+  // LOCAL PATCH: sale queue ("Ventes" tab). The mode lives in the backend and is off at every start.
+  const [sellQueue, setSellQueue] = useState<SellQueueState | null>(null);
+  const [sellBusy, setSellBusy] = useState<boolean>(false);
+  const [sellError, setSellError] = useState<string>("");
+  useEffect(() => {
+    getSellQueue().then(setSellQueue).catch(() => undefined);
+  }, []);
+  const runSell = useCallback(async (call: () => Promise<SellQueueState>) => {
+    setSellBusy(true);
+    setSellError("");
+    try {
+      setSellQueue(await call());
+    } catch (err) {
+      setSellError(err instanceof Error ? err.message : "File de vente indisponible.");
+    } finally {
+      setSellBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    setItemValue(null);
+  }, [comparisonRaw]);
+  // LOCAL PATCH: price check switch (author's v1.8.8 made the trade price check opt-in, off by default)
+  const [priceCheck, setPriceCheck] = useState<{ enabled: boolean; locked: boolean } | null>(null);
+  const [priceSwitchBusy, setPriceSwitchBusy] = useState<boolean>(false);
+  useEffect(() => {
+    getAppSettings()
+      .then((s) => setPriceCheck({ enabled: s.trade_price_check.enabled, locked: s.trade_price_check.locked }))
+      .catch(() => undefined);
+  }, []);
+  const isPriceOffMessage = (msg?: string | null) => Boolean(msg && msg.includes("price check is turned off"));
+  const handleEnablePriceCheck = useCallback(async () => {
+    setPriceSwitchBusy(true);
+    try {
+      const s = await setPriceCheckEnabled(true);
+      setPriceCheck({ enabled: s.trade_price_check.enabled, locked: s.trade_price_check.locked });
+      setItemValue(null);
+      setSellQueue(await refreshSellQueue());
+    } catch (err) {
+      setSellError(err instanceof Error ? err.message : "Impossible d'activer l'estimation des prix.");
+    } finally {
+      setPriceSwitchBusy(false);
+    }
+  }, []);
+  const handlePriceItem = useCallback(async () => {
+    if (!comparisonRaw) return;
+    setIsPricing(true);
+    try {
+      setItemValue(await priceOverlayItem(comparisonRaw));
+    } catch (err) {
+      setItemValue({
+        error: "request",
+        message: err instanceof Error ? err.message : "Estimation du prix impossible.",
+      });
+    } finally {
+      setIsPricing(false);
+    }
+  }, [comparisonRaw]);
   // The background translation of the shown item never reported back (see the pending effect below)
   const [pendingTimedOut, setPendingTimedOut] = useState<boolean>(false);
   // Counts fresh comparisons, so copying the same item again restarts the pending wait
@@ -223,6 +348,147 @@ export default function OverlayHUD() {
     return () => window.removeEventListener("pywebviewready", load);
   }, [isNative]);
 
+  // LOCAL PATCH: resizable panels — sizes live in the native overlay process
+  const [panelSizes, setPanelSizes] = useState<PanelSizes | null>(null);
+  const panelSaveTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isNative) return;
+    const load = () => {
+      getBridge()
+        ?.get_panel_sizes?.()
+        .then((res) => res && setPanelSizes(res))
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener("pywebviewready", load);
+    return () => window.removeEventListener("pywebviewready", load);
+  }, [isNative]);
+  const handlePanelSize = useCallback((panel: PanelMode, dim: "width" | "height", value: number) => {
+    setPanelSizes((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, [panel]: { ...prev[panel], [dim]: value } };
+      if (panelSaveTimerRef.current) window.clearTimeout(panelSaveTimerRef.current);
+      panelSaveTimerRef.current = window.setTimeout(() => {
+        getBridge()
+          ?.set_panel_size?.(panel, next[panel].width, next[panel].height)
+          .catch(() => {});
+      }, 150);
+      return next;
+    });
+  }, []);
+  // LOCAL PATCH: drag-to-resize handles on the free edges (the anchored edge stays put)
+  const [anchorSide, setAnchorSide] = useState<"left" | "right">("right");
+  useEffect(() => {
+    if (!isNative || mode === "mini") return;
+    getBridge()
+      ?.get_anchor_side?.()
+      .then((r) => r?.side && setAnchorSide(r.side))
+      .catch(() => {});
+  }, [isNative, mode]);
+  const resizeDragRef = useRef<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    panel: PanelMode;
+    axes: { w: boolean; h: boolean };
+    last: number;
+  } | null>(null);
+  const sendResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, final: boolean) => {
+      const d = resizeDragRef.current;
+      if (!d) return;
+      const now = Date.now();
+      if (!final && now - d.last < 40) return;
+      d.last = now;
+      const dx = e.screenX - d.x;
+      const dy = e.screenY - d.y;
+      const [wmin, wmax] = PANEL_LIMITS[d.panel].w;
+      const [hmin, hmax] = PANEL_LIMITS[d.panel].h;
+      const w = d.axes.w ? d.w + (anchorSide === "right" ? -dx : dx) : d.w;
+      const h = d.axes.h ? d.h + dy : d.h;
+      getBridge()
+        ?.set_panel_size?.(
+          d.panel,
+          Math.round(Math.max(wmin, Math.min(wmax, w))),
+          Math.round(Math.max(hmin, Math.min(hmax, h)))
+        )
+        .then((res) => res && setPanelSizes(res))
+        .catch(() => {});
+    },
+    [anchorSide]
+  );
+  const startResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, axes: { w: boolean; h: boolean }) => {
+      if (mode === "mini") return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      resizeDragRef.current = {
+        x: e.screenX,
+        y: e.screenY,
+        w: window.innerWidth,
+        h: window.innerHeight,
+        panel: mode === "compare" ? "compare" : "drawer",
+        axes,
+        last: 0,
+      };
+    },
+    [mode]
+  );
+  const endResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      sendResize(e, true);
+      resizeDragRef.current = null;
+    },
+    [sendResize]
+  );
+  const resizeHandles = isNative ? (
+    <>
+      {(
+        [
+          [
+            { w: true, h: false },
+            `fixed top-10 bottom-4 z-50 w-1.5 cursor-ew-resize ${anchorSide === "right" ? "left-0" : "right-0"}`,
+          ],
+          [{ w: false, h: true }, "fixed bottom-0 left-4 right-4 z-50 h-1.5 cursor-ns-resize"],
+          [
+            { w: true, h: true },
+            `fixed bottom-0 z-50 flex h-4 w-4 items-end ${
+              anchorSide === "right" ? "left-0 cursor-nesw-resize" : "right-0 cursor-nwse-resize justify-end"
+            }`,
+          ],
+        ] as [{ w: boolean; h: boolean }, string][]
+      ).map(([axes, cls], i) => (
+        <div
+          key={i}
+          title="Glisser pour redimensionner"
+          onPointerDown={(e) => startResize(e, axes)}
+          onPointerMove={(e) => sendResize(e, false)}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          className={`touch-none select-none hover:bg-[#dfba78]/25 ${cls}`}
+        >
+          {axes.w && axes.h && (
+            <svg
+              viewBox="0 0 16 16"
+              className="h-4 w-4 text-[#dfba78]/80"
+              style={anchorSide === "right" ? { transform: "scaleX(-1)" } : undefined}
+            >
+              <path d="M15 6 L6 15 M15 11 L11 15" stroke="currentColor" strokeWidth="1.6" fill="none" />
+            </svg>
+          )}
+        </div>
+      ))}
+    </>
+  ) : null;
+
+  const handlePanelReset = useCallback((panel: PanelMode) => {
+    getBridge()
+      ?.reset_panel_size?.(panel)
+      .then((res) => res && setPanelSizes(res))
+      .catch(() => {});
+  }, []);
+
   const startKeyCapture = useCallback(() => {
     setIsCapturingKey(true);
     getBridge()?.pause_hotkey?.(true).catch(() => {});
@@ -237,7 +503,11 @@ export default function OverlayHUD() {
     (res: HotkeyResult | undefined) => {
       if (!res) return;
       if (res.hotkey?.label) setDrawerKey(res.hotkey.label);
-      flashNotice(res.ok ? `Drawer key set to ${res.hotkey.label}` : res.reason || "Could not set that key.");
+      flashNotice(
+        res.ok
+          ? T(`Drawer key set to ${res.hotkey.label}`, `Touche du panneau : ${res.hotkey.label}`)
+          : res.reason || T("Could not set that key.", "Impossible d'utiliser cette touche.")
+      );
     },
     [flashNotice]
   );
@@ -427,6 +697,8 @@ export default function OverlayHUD() {
           setAttachCompared(true);
           setDrawerTab("compare");
           setModeState((prev) => (prev === "drawer" ? "drawer" : "compare"));
+        } else if (msg.type === "sell_queue" && msg.payload) {
+          setSellQueue(msg.payload as SellQueueState); // LOCAL PATCH: sale queue
         } else if (msg.type === "overlay_command" && msg.payload?.command) {
           applyOverlayCommand(msg.payload.command as string, msg.payload.payload);
         }
@@ -471,7 +743,7 @@ export default function OverlayHUD() {
         setManualPaste("");
         setAttachCompared(true);
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Could not parse item.";
+        const message = err instanceof Error ? err.message : T("Could not parse item.", "Objet illisible.");
         setCompareError(message);
         // The selected session was deleted meanwhile: pick up the session list again
         if (/session does not exist/i.test(message)) void loadState(null);
@@ -500,7 +772,7 @@ export default function OverlayHUD() {
     if (bridge?.compare_clipboard_now) {
       const res = await bridge.compare_clipboard_now();
       if (!res?.ok) {
-        setCompareError(res?.reason || "No PoE 2 Ctrl+C item found in clipboard.");
+        setCompareError(res?.reason || T("No PoE 2 Ctrl+C item found in clipboard.", "Aucun objet PoE 2 (Ctrl+C) dans le presse-papiers."));
         setDrawerTab("compare");
         setMode("drawer");
       }
@@ -511,7 +783,7 @@ export default function OverlayHUD() {
         const text = await navigator.clipboard.readText();
         await handleManualCompare(text);
       } catch {
-        setCompareError("Clipboard read blocked by browser — paste item text below.");
+        setCompareError(T("Clipboard read blocked by browser — paste item text below.", "Lecture du presse-papiers bloquée : colle le texte de l'objet ci-dessous."));
       }
     }
   }, [handleManualCompare, setMode]);
@@ -526,13 +798,18 @@ export default function OverlayHUD() {
       await loadState(res.session?.id || selectedSessionId);
       flashNotice(
         res.replaced_local_changes
-          ? `PoB2 build synced! It replaced ${res.replaced_local_changes} local change${
-              res.replaced_local_changes === 1 ? "" : "s"
-            }.`
-          : "PoB2 build synced!"
+          ? T(
+              `PoB2 build synced! It replaced ${res.replaced_local_changes} local change${
+                res.replaced_local_changes === 1 ? "" : "s"
+              }.`,
+              `Build PoB2 synchronisé ! ${res.replaced_local_changes} modification${
+                res.replaced_local_changes === 1 ? " locale remplacée" : "s locales remplacées"
+              }.`
+            )
+          : T("PoB2 build synced!", "Build PoB2 synchronisé !")
       );
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : "PoB2 sync failed.");
+      flashNotice(err instanceof Error ? err.message : T("PoB2 sync failed.", "Échec de la synchro PoB2."));
     } finally {
       setIsRefreshingPoB(false);
     }
@@ -547,6 +824,35 @@ export default function OverlayHUD() {
     runRefreshPoB();
   }, [localChanges.length, runRefreshPoB]);
 
+  // LOCAL PATCH: auto-refresh when the newest PoB2 build file is saved again (Ctrl+S in PoB2)
+  const lastPobMtimeRef = useRef<number | null>(null);
+  useEffect(() => {
+    let stopped = false;
+    const tick = async () => {
+      try {
+        const builds = await listLocalPoB2Builds();
+        const newest = builds[0]?.modified_at ?? null;
+        if (newest === null || stopped) return;
+        if (lastPobMtimeRef.current === null) {
+          lastPobMtimeRef.current = newest;
+          return;
+        }
+        if (newest > lastPobMtimeRef.current) {
+          lastPobMtimeRef.current = newest;
+          await handleRefreshPoB();
+        }
+      } catch {
+        // backend not ready yet: try again on the next tick
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 5000);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [handleRefreshPoB]);
+
   // The player equipped the compared item in game: put it into the build it was compared against
   const handleEquipped = useCallback(async () => {
     const slot = comparison?.matched_slot;
@@ -559,7 +865,7 @@ export default function OverlayHUD() {
       if (res.comparison) setComparison(res.comparison);
       await loadState(selectedSessionIdRef.current || sessionId);
     } catch (err) {
-      setEquipError(err instanceof Error ? err.message : "Could not equip the item.");
+      setEquipError(err instanceof Error ? err.message : T("Could not equip the item.", "Impossible d'équiper l'objet."));
     } finally {
       setIsEquipping(false);
     }
@@ -576,7 +882,7 @@ export default function OverlayHUD() {
       setShowLocalChanges(false);
       flashNotice(res.message);
     } catch (err) {
-      setLocalChangesError(err instanceof Error ? err.message : "Could not undo the local changes.");
+      setLocalChangesError(err instanceof Error ? err.message : T("Could not undo the local changes.", "Impossible d'annuler les modifications locales."));
     } finally {
       setIsUndoingLocal(false);
     }
@@ -597,7 +903,7 @@ export default function OverlayHUD() {
   const handleNewChat = useCallback(async () => {
     if (isStreaming || isStartingChat) return;
     if (messages.length === 0 && freshSessionIdRef.current && freshSessionIdRef.current === selectedSessionId) {
-      flashNotice("This is already a new chat.");
+      flashNotice(T("This is already a new chat.", "C'est déjà une nouvelle discussion."));
       return;
     }
     setIsStartingChat(true);
@@ -614,9 +920,9 @@ export default function OverlayHUD() {
       setMessages([]);
       setChatInput("");
       await handleSessionChange(created.id);
-      flashNotice("New chat started with the same build.");
+      flashNotice(T("New chat started with the same build.", "Nouvelle discussion avec le même build."));
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : "Could not start a new chat.");
+      flashNotice(err instanceof Error ? err.message : T("Could not start a new chat.", "Impossible de démarrer une discussion."));
     } finally {
       setIsStartingChat(false);
     }
@@ -683,7 +989,9 @@ export default function OverlayHUD() {
         setClientLog(res.client_log);
         if (patch.client_txt_path !== undefined) {
           flashNotice(
-            res.client_log.found ? "Client.txt connected!" : "Client.txt not found at that path."
+            res.client_log.found
+              ? T("Client.txt connected!", "Client.txt connecté !")
+              : T("Client.txt not found at that path.", "Client.txt introuvable à cet emplacement.")
           );
         }
       } catch (err) {
@@ -691,7 +999,7 @@ export default function OverlayHUD() {
         flashNotice(
           patch.client_txt_path !== undefined && err instanceof Error
             ? err.message
-            : "Could not save overlay preference."
+            : T("Could not save overlay preference.", "Impossible d'enregistrer le réglage.")
         );
       }
     },
@@ -800,7 +1108,7 @@ export default function OverlayHUD() {
               m.id === assistantId
                 ? {
                     ...m,
-                    error: err instanceof Error ? err.message : "Chat failed.",
+                    error: err instanceof Error ? err.message : T("Chat failed.", "La discussion a échoué."),
                     isStreaming: false,
                   }
                 : m
@@ -867,20 +1175,23 @@ export default function OverlayHUD() {
             title={summary}
             className="shrink-0 rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-amber-200 transition hover:border-amber-400"
           >
-            Local changes ({localChanges.length})
+            {tr("Local changes", "Modifs locales")} ({localChanges.length})
           </button>
           <span className="min-w-0 flex-1 truncate text-[10.5px] text-[#a08a7f]">
-            Equipped here, not saved in PoB2
+            {tr("Equipped here, not saved in PoB2", "Équipé ici, pas enregistré dans PoB2")}
           </span>
           <button
             type="button"
             disabled={isUndoingLocal}
             onClick={handleUndoLocalChanges}
-            title="Discard all local changes and restore the build as imported from PoB2"
+            title={tr(
+              "Discard all local changes and restore the build as imported from PoB2",
+              "Annuler toutes les modifications locales et revenir au build importé de PoB2"
+            )}
             className="inline-flex shrink-0 items-center gap-1 rounded border border-[#543427] bg-[#1a0e10] px-1.5 py-0.5 text-[10.5px] font-medium text-[#dfba78] transition hover:border-[#dfba78] disabled:opacity-50"
           >
             {isUndoingLocal ? <Loader2 className="h-3 w-3 animate-spin" /> : <Undo2 className="h-3 w-3" />}
-            Undo all
+            {tr("Undo all", "Tout annuler")}
           </button>
         </div>
         {showLocalChanges && (
@@ -888,7 +1199,7 @@ export default function OverlayHUD() {
             {localChanges.map((c, i) => (
               <li key={`${c.slot}-${c.at}-${i}`} className="leading-snug">
                 <span className="text-[#c9a86a]">{c.slot_label}:</span> {c.item}
-                {c.replaced ? <span className="text-[#8f7c77]"> (was {c.replaced})</span> : null}
+                {c.replaced ? <span className="text-[#8f7c77]"> ({tr("was", "avant")} {c.replaced})</span> : null}
               </li>
             ))}
           </ul>
@@ -913,7 +1224,9 @@ export default function OverlayHUD() {
         {/* Draggable handle + Zone / DPS */}
         <div className="pywebview-drag-region flex min-w-0 flex-1 cursor-grab items-center gap-1.5 active:cursor-grabbing">
           <GripVertical className="h-3 w-3 shrink-0 text-[#8a7066]" />
-          {clientLog?.zone ? (
+          {hoverHint ? (
+            <span className="truncate text-[10.5px] italic text-[#f3cf88]">{hoverHint}</span>
+          ) : clientLog?.zone ? (
             <span className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-[#f2e8dc]">
               <MapPin className="h-2.5 w-2.5 shrink-0 text-[#dfba78]" />
               <span className="truncate">{clientLog.zone}</span>
@@ -928,29 +1241,48 @@ export default function OverlayHUD() {
               PoA HUD
             </span>
           )}
-          {pobOff?.dps ? (
+          {!hoverHint && pobOff?.dps ? (
             <span className="shrink-0 font-mono text-[10.5px] font-semibold text-[#f3cf88]">
               · {fmtCompact(pobOff.dps)}
             </span>
           ) : null}
         </div>
 
+        {/* LOCAL PATCH: sale queue - badge while "Mode vente" is on */}
+        {sellQueue?.enabled && (
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerTab("sell");
+              setMode("drawer");
+            }}
+            {...hint("Mode vente : ouvrir Ventes", "Mode vente actif : chaque Ctrl+C ajoute l'objet aux ventes. Clic : ouvrir l'onglet Ventes")}
+            className="flex shrink-0 items-center gap-1 rounded border border-[#c9a646]/60 bg-[#2a2010] px-1.5 py-0.5 font-mono text-[10px] text-[#f3cf88]"
+          >
+            <Coins className="h-2.5 w-2.5" />
+            {sellQueue.items.length}
+          </button>
+        )}
+
         {/* Compact Controls */}
         <div className="flex shrink-0 items-center gap-1">
           {prefs.click_through ? (
-            <span
-              className="flex items-center gap-1 rounded border border-[#dfba78]/35 bg-[#1b110d] px-1.5 py-0.5 font-mono text-[10px] text-[#dfba78]"
-              title={`Click-through locked (press ${drawerKey} to open drawer & unlock)`}
+            // LOCAL PATCH: the lock can be clicked again while Ctrl is held (Ctrl makes the HUD clickable)
+            <button
+              type="button"
+              onClick={() => updatePref({ click_through: false })}
+              className="flex items-center gap-1 rounded border border-[#dfba78]/35 bg-[#1b110d] px-1.5 py-0.5 font-mono text-[10px] text-[#dfba78] hover:border-[#dfba78]"
+              {...hint("Ctrl + clic : déverrouiller", `Verrouillé : maintiens Ctrl et clique ici pour déverrouiller (ou touche ${drawerKey})`)}
             >
               <Lock className="h-2.5 w-2.5" />
-              {drawerKey}
-            </span>
+              Ctrl
+            </button>
           ) : (
             <>
               <button
                 type="button"
                 onClick={handleClipboardButton}
-                title="Compare clipboard item"
+                {...hint("Comparer l'objet copié", "Comparer le dernier objet copié (Ctrl+C) avec ton équipement")}
                 className="flex items-center gap-1 rounded border border-[#3a2224] bg-[#160c0d] px-1.5 py-0.5 text-[10.5px] font-medium text-[#dfba78] transition hover:border-[#dfba78]/70 hover:bg-[#221214]"
               >
                 <Swords className="h-2.5 w-2.5" />
@@ -958,8 +1290,8 @@ export default function OverlayHUD() {
               <button
                 type="button"
                 onClick={() => setMode("drawer")}
-                title={`Open Overlay Drawer (${drawerKey})`}
-                className="flex items-center gap-1 rounded border border-[#a83234] bg-[#8e2527] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#fff7ef] transition hover:bg-[#a92e30]"
+                {...hint(`Ouvrir le panneau (touche ${drawerKey})`, `Ouvrir le panneau : comparaison, ventes, IA, build (touche ${drawerKey})`)}
+                className="flex items-center gap-1 rounded border border-[#dfba78]/60 bg-[#1b110d] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#dfba78] transition hover:border-[#dfba78] hover:bg-[#2a1a12]"
               >
                 <PanelRightOpen className="h-2.5 w-2.5" />
                 <span className="font-mono text-[10px]">{drawerKey}</span>
@@ -967,7 +1299,7 @@ export default function OverlayHUD() {
               <button
                 type="button"
                 onClick={() => updatePref({ click_through: true })}
-                title={`Lock Click-Through (press ${drawerKey} to unlock)`}
+                {...hint("Verrouiller (clics vers le jeu)", `Verrouiller : les clics traversent le HUD vers le jeu (touche ${drawerKey} pour annuler)`)}
                 className="rounded p-0.5 text-[#998680] hover:text-[#dfba78]"
               >
                 <Unlock className="h-3 w-3" />
@@ -976,7 +1308,7 @@ export default function OverlayHUD() {
                 <button
                   type="button"
                   onClick={() => getBridge()?.close_overlay?.()}
-                  title="Close Overlay completely"
+                  {...hint("Fermer l'overlay", "Fermer complètement l'overlay")}
                   className="rounded p-0.5 text-[#998680] hover:text-rose-300"
                 >
                   <X className="h-3 w-3" />
@@ -992,16 +1324,48 @@ export default function OverlayHUD() {
   // =========================================================================
   // SHARED COMPARISON CARD COMPONENT (used in both Compare Popup & Drawer)
   // =========================================================================
+  // LOCAL PATCH: price check switch - shown while the price check is off
+  const renderPriceOff = () =>
+    priceCheck && !priceCheck.enabled ? (
+      <div className="space-y-1.5 rounded-md border border-[#8a6a1f]/60 bg-[#1c140a] p-2.5 text-[11px] leading-snug text-[#e8d6b0]">
+        <div className="font-semibold text-[#f3cf88]">Estimation des prix coupée</div>
+        <div>
+          Depuis la version 1.8.8 de l&apos;auteur, l&apos;estimation sur le site de trade est un choix à activer.
+          Elle lit les annonces via l&apos;API non documentée du site de trade (api/trade2) : non approuvé par
+          Grinding Gear Games, à tes risques (limité à quelques recherches par minute). Le lien vers le site de
+          trade marche sans.
+        </div>
+        {priceCheck.locked ? (
+          <div className="text-[#a89a85]">
+            Réglage imposé par la variable TRADE_PRICE_CHECK_ENABLED du lancement : retire-la pour le changer.
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={priceSwitchBusy}
+            onClick={handleEnablePriceCheck}
+            className="inline-flex items-center gap-1.5 rounded border border-[#c9a646] bg-[#8a6a1f] px-2.5 py-1 font-semibold text-[#fff8f0] hover:bg-[#9a7a2a] disabled:opacity-50"
+          >
+            {priceSwitchBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Coins className="h-3 w-3" />}
+            Activer l&apos;estimation des prix
+          </button>
+        )}
+      </div>
+    ) : null;
+
   const renderComparisonCard = () => {
     if (!comparison) {
       return (
         <div className="rounded-lg border border-dashed border-[#3b2224] bg-[#100809]/80 p-4 text-center">
           <Swords className="mx-auto mb-2 h-6 w-6 text-[#dfba78]/70" />
           <p className="text-xs font-semibold text-[#efe6da]">
-            Hover any item in PoE 2 and press <kbd className="rounded border border-[#4c2d23] bg-[#1a0f10] px-1.5 py-0.5 font-mono text-[11px] text-[#dfba78]">Ctrl+C</kbd>
+            {tr("Hover any item in PoE 2 and press", "Survole un objet dans PoE 2 et fais")} <kbd className="rounded border border-[#4c2d23] bg-[#1a0f10] px-1.5 py-0.5 font-mono text-[11px] text-[#dfba78]">Ctrl+C</kbd>
           </p>
           <p className="mt-1 text-[11px] text-[#a69590]">
-            Instant weapon DPS, defences, and live PoB2 resistance cap delta against your equipped gear.
+            {tr(
+              "Instant weapon DPS, defences, and live PoB2 resistance cap delta against your equipped gear.",
+              "DPS, défenses et résistances calculés par PoB2, comparés à ton équipement actuel."
+            )}
           </p>
           <button
             type="button"
@@ -1009,13 +1373,14 @@ export default function OverlayHUD() {
             className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-[#5c392a] bg-[#1b0f11] px-3 py-1.5 text-xs font-medium text-[#dfba78] hover:border-[#dfba78]"
           >
             <Clipboard className="h-3.5 w-3.5" />
-            Read Clipboard Now
+            {tr("Read Clipboard Now", "Lire le presse-papiers")}
           </button>
         </div>
       );
     }
 
     return (
+      <>
       <ComparisonCard
         comparison={comparison}
         pendingTimedOut={pendingTimedOut}
@@ -1025,7 +1390,84 @@ export default function OverlayHUD() {
         onClear={handleClearComparison}
         onEquip={handleEquipped}
         onAskAI={askAIAboutComparedItem}
+        footer={
+          // LOCAL PATCH: market value (replaces the AI button, the AI chat is disabled)
+          <>
+        <button
+          type="button"
+          onClick={handlePriceItem}
+          disabled={isPricing || !comparisonRaw}
+          className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#c9a646] bg-gradient-to-b from-[#8a6a1f] to-[#6b5117] px-3 py-2 text-xs font-semibold text-[#fff8f0] shadow transition hover:from-[#9a7a2a] hover:to-[#7a5d1c] disabled:opacity-50"
+        >
+          {isPricing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Coins className="h-3.5 w-3.5" />}
+          {isPricing ? "Recherche sur le marché..." : "Valeur marché : le vendre ?"}
+        </button>
+        {itemValue && (
+          <div className="space-y-1.5 rounded-md border border-[#4a3a22] bg-black/30 p-2.5 text-xs text-[#efe6da]">
+            {itemValue.verdict && (
+              <div
+                className={`font-semibold ${
+                  itemValue.verdict.level === "high" || itemValue.verdict.level === "sell"
+                    ? "text-[#7fd17f]"
+                    : itemValue.verdict.level === "none"
+                      ? "text-[#e07a7a]"
+                      : "text-[#e8c66a]"
+                }`}
+              >
+                {itemValue.verdict.label}
+              </div>
+            )}
+            {itemValue.price ? (
+              <div>
+                Moins cher : <strong>{itemValue.price.min}</strong> · Typique :{" "}
+                <strong>{itemValue.price.median}</strong>{" "}
+                {itemValue.price.currency_fr || itemValue.price.currency}
+                <span className="text-[#a89a85]">
+                  {" "}
+                  ({itemValue.price.listings} annonces lues, {itemValue.total ?? 0} au total)
+                </span>
+              </div>
+            ) : isPriceOffMessage(itemValue.message) ? (
+              renderPriceOff()
+            ) : (
+              itemValue.message && <div className="text-[#e8c66a]">{itemValue.message}</div>
+            )}
+            {itemValue.verdict?.detail && !isPriceOffMessage(itemValue.verdict.detail) && (
+              <div className="text-[#a89a85]">{itemValue.verdict.detail}</div>
+            )}
+            {itemValue.mode === "mods" && (itemValue.used_mods?.length ?? 0) > 0 && (
+              <div className="text-[#a89a85]">
+                Comparé sur {itemValue.used_mods?.length} mod(s) à 85 % de leur valeur
+                {(itemValue.dropped_mods?.length ?? 0) > 0 && `, ${itemValue.dropped_mods?.length} ignoré(s)`}.
+              </div>
+            )}
+            {itemValue.url && (
+              <a
+                href={itemValue.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block text-[#dfba78] underline hover:text-[#f0d49a]"
+              >
+                Ouvrir la recherche sur le site de trade
+              </a>
+            )}
+          </div>
+        )}
+        {/* LOCAL PATCH: what each line gives, and which to reforge */}
+        {comparisonRaw && comparison.deltas?.character && (
+          <ModImpactPanel rawText={comparisonRaw} sessionId={comparison.session_id} slot={comparison.matched_slot} />
+        )}
+          </>
+        }
       />
+      <div className="mt-3">
+        <CompareHistory
+          entries={compareHistory}
+          onPick={(e) => handleManualCompare(e.raw, e.slot)}
+          onClear={() => setCompareHistory([])}
+        />
+      </div>
+      </>
     );
   };
 
@@ -1035,12 +1477,13 @@ export default function OverlayHUD() {
   if (mode === "compare") {
     return (
       <div className="flex h-screen w-screen flex-col overflow-hidden rounded-xl border border-[#5c392a] bg-[#0b0607]/95 text-[#efe6da] shadow-2xl backdrop-blur-md">
+        {resizeHandles}
         <div className="flex items-center justify-between border-b border-[#2e1a1c] bg-[#12090a] px-3 py-2">
           <div className="pywebview-drag-region flex min-w-0 flex-1 cursor-grab items-center gap-1.5 active:cursor-grabbing">
             <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#7d6862]" />
             <Swords className="h-3.5 w-3.5 shrink-0 text-[#dfba78]" />
             <span className="truncate font-serif text-xs font-semibold tracking-wide text-[#dfba78]">
-              Live Item Compare
+              {tr("Live Item Compare", "Comparaison d'objet")}
             </span>
           </div>
           <div className="flex items-center gap-1">
@@ -1050,15 +1493,15 @@ export default function OverlayHUD() {
                 setDrawerTab("compare");
                 setMode("drawer");
               }}
-              title='Expand to full overlay drawer (")'
+              title="Ouvrir le panneau complet"
               className="rounded border border-[#3a2224] bg-[#180d0e] px-2 py-0.5 text-[10.5px] font-medium text-[#d6c9bf] hover:border-[#dfba78] hover:text-[#dfba78]"
             >
-              Drawer
+              {tr("Drawer", "Panneau")}
             </button>
             <button
               type="button"
               onClick={() => setMode("mini")}
-              title="Minimize to Mini HUD (Esc)"
+              title="Réduire en mini HUD (Échap)"
               className="rounded p-1 text-[#9a8680] hover:bg-[#1e1012] hover:text-[#efe6da]"
             >
               <Minus className="h-3.5 w-3.5" />
@@ -1067,7 +1510,7 @@ export default function OverlayHUD() {
               <button
                 type="button"
                 onClick={() => getBridge()?.close_overlay?.()}
-                title="Close Overlay completely"
+                title="Fermer complètement l'overlay"
                 className="rounded p-1 text-[#9a8680] hover:bg-rose-500/20 hover:text-rose-300"
               >
                 <X className="h-3.5 w-3.5" />
@@ -1080,8 +1523,11 @@ export default function OverlayHUD() {
         <div className="flex-1 overflow-y-auto p-3">{renderComparisonCard()}</div>
 
         <div className="flex items-center justify-between border-t border-[#241416] bg-[#0e0708] px-3 py-1.5 font-mono text-[10px] text-[#7f6d68]">
-          <span>Esc: Mini HUD · {drawerKey}: Drawer · Ctrl+C: Auto-Compare</span>
-          <span>100% ToS-Safe</span>
+          <span>
+            {tr("Esc: Mini HUD", "Échap : mini HUD")} · {drawerKey}: {tr("Drawer", "panneau")} · Ctrl+C :{" "}
+            {tr("Auto-Compare", "comparer")}
+          </span>
+          <span>{tr("100% ToS-Safe", "Conforme aux CGU")}</span>
         </div>
       </div>
     );
@@ -1098,12 +1544,13 @@ export default function OverlayHUD() {
           : "mx-auto my-4 h-[min(760px,calc(100vh-32px))] w-[min(490px,calc(100vw-24px))] rounded-xl border border-[#5c392a] shadow-2xl"
       }`}
     >
+      {resizeHandles}
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[#2e1a1c] bg-[#12090a] px-3 py-2">
         <div className="pywebview-drag-region flex min-w-0 flex-1 cursor-grab items-center gap-2 active:cursor-grabbing">
           <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#7d6862]" />
           <span className="truncate font-serif text-xs font-semibold tracking-wide text-[#dfba78]">
-            Path of Assistant Overlay
+            {tr("Path of Assistant Overlay", "Overlay Path of Assistant")}
           </span>
           {clientLog?.zone && (
             <span className="flex min-w-0 items-center gap-1 truncate rounded border border-[#321e20] bg-[#190e10] px-1.5 py-0.5 text-[10.5px] text-[#d6c9bf]">
@@ -1120,7 +1567,7 @@ export default function OverlayHUD() {
           <button
             type="button"
             onClick={() => setMode("mini")}
-            title='Minimize to Mini HUD (Esc / ")'
+            title="Réduire en mini HUD (Échap)"
             className="rounded p-1 text-[#9a8680] hover:bg-[#1e1012] hover:text-[#efe6da]"
           >
             <Minus className="h-3.5 w-3.5" />
@@ -1129,7 +1576,7 @@ export default function OverlayHUD() {
             <button
               type="button"
               onClick={() => getBridge()?.close_overlay?.()}
-              title="Close Overlay completely"
+              title="Fermer complètement l'overlay"
               className="rounded p-1 text-[#9a8680] hover:bg-rose-500/20 hover:text-rose-300"
             >
               <X className="h-3.5 w-3.5" />
@@ -1146,10 +1593,10 @@ export default function OverlayHUD() {
               DPS {fmtCompact(pobOff.dps)}
             </span>
           ) : (
-            <span className="text-[#8a7671]">No PoB2 build loaded</span>
+            <span className="text-[#8a7671]">{tr("No PoB2 build loaded", "Aucun build PoB2 chargé")}</span>
           )}
           {pobDef?.life ? (
-            <span className="text-[#ef8a8a]">Life {fmtCompact(pobDef.life)}</span>
+            <span className="text-[#ef8a8a]">{tr("Life", "Vie")} {fmtCompact(pobDef.life)}</span>
           ) : null}
           {pobDef?.energy_shield ? (
             <span className="text-[#8fc7f8]">ES {fmtCompact(pobDef.energy_shield)}</span>
@@ -1169,11 +1616,13 @@ export default function OverlayHUD() {
       {renderLocalChanges()}
 
       {/* Navigation Tabs */}
-      <div className="grid grid-cols-3 border-b border-[#2a1719] bg-[#110809] text-xs font-medium">
+      <div className="grid grid-cols-4 border-b border-[#2a1719] bg-[#110809] text-xs font-medium">
         {(
           [
-            { id: "compare", label: "Item Compare", icon: Swords },
-            { id: "chat", label: "Quick AI", icon: MessageSquare },
+            // LOCAL PATCH: interface haut - order asked by the user
+            { id: "compare", label: tr("Item Compare", "Comparer"), icon: Swords },
+            { id: "sell", label: "Ventes", icon: Coins }, // LOCAL PATCH: sale queue
+            { id: "chat", label: tr("Quick AI", "IA rapide"), icon: MessageSquare },
             { id: "build", label: "Build & HUD", icon: Shield },
           ] as const
         ).map((tab) => {
@@ -1218,7 +1667,7 @@ export default function OverlayHUD() {
           <div className="rounded-lg border border-[#2c191b] bg-[#100809] p-2.5">
             <div className="mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-semibold text-[#c5b4ad]">
-                Manual Ctrl+C Item Paste
+                {tr("Manual Ctrl+C Item Paste", "Coller un objet (Ctrl+C) à la main")}
               </span>
               <div className="flex items-center gap-2">
                 {manualPaste && (
@@ -1227,7 +1676,7 @@ export default function OverlayHUD() {
                     onClick={() => setManualPaste("")}
                     className="text-[11px] text-[#9b8984] hover:text-rose-200"
                   >
-                    Clear
+                    {tr("Clear", "Effacer")}
                   </button>
                 )}
                 <button
@@ -1236,7 +1685,7 @@ export default function OverlayHUD() {
                   className="inline-flex items-center gap-1 text-[11px] text-[#dfba78] hover:underline"
                 >
                   <Clipboard className="h-3 w-3" />
-                  Read Clipboard
+                  {tr("Read Clipboard", "Lire le presse-papiers")}
                 </button>
               </div>
             </div>
@@ -1249,7 +1698,7 @@ export default function OverlayHUD() {
                   window.setTimeout(() => handleManualCompare(pasted), 20);
                 }
               }}
-              placeholder="Paste PoE 2 Ctrl+C item text here..."
+              placeholder={tr("Paste PoE 2 Ctrl+C item text here...", "Colle ici le texte copié (Ctrl+C) dans PoE 2...")}
               className="h-20 w-full resize-none rounded border border-[#351f21] bg-[#080405] p-2 font-mono text-[11px] text-[#e6dfd7] placeholder:text-[#6d5c57] focus:border-[#dfba78] focus:outline-none"
             />
             <button
@@ -1263,7 +1712,7 @@ export default function OverlayHUD() {
               ) : (
                 <Swords className="h-3.5 w-3.5" />
               )}
-              Compare Against Equipped Gear
+              {tr("Compare Against Equipped Gear", "Comparer avec mon équipement")}
             </button>
           </div>
         </div>
@@ -1274,13 +1723,13 @@ export default function OverlayHUD() {
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-[#241416] px-3 py-1.5">
             <span className="min-w-0 truncate text-[11px] text-[#9b8984]">
-              {state?.active_session?.env_title || "No build loaded"}
+              {state?.active_session?.env_title || tr("No build loaded", "Aucun build chargé")}
             </span>
             <button
               type="button"
               disabled={isStreaming || isStartingChat}
               onClick={handleNewChat}
-              title="Start a new chat with the same build"
+              title={tr("Start a new chat with the same build", "Nouvelle discussion avec le même build")}
               className="inline-flex shrink-0 items-center gap-1 rounded border border-[#543427] bg-[#1a0e10] px-2 py-1 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78] disabled:opacity-50"
             >
               {isStartingChat ? (
@@ -1288,20 +1737,29 @@ export default function OverlayHUD() {
               ) : (
                 <MessageSquarePlus className="h-3 w-3" />
               )}
-              New chat
+              {tr("New chat", "Nouvelle discussion")}
             </button>
           </div>
           <div ref={chatScrollRef} className="flex-1 space-y-2.5 overflow-y-auto p-3">
             {messages.length === 0 ? (
               <div className="space-y-2.5 pt-2">
                 <p className="text-xs text-[#a69590]">
-                  Ask your local AI CLI strategist without Alt+Tabbing. Uses your active PoB2 build stats &amp; Act resistance penalty automatically.
+                  {tr(
+                    "Ask the AI without Alt+Tabbing. Uses your active PoB2 build stats & Act resistance penalty automatically.",
+                    "Pose ta question à l'IA sans quitter le jeu. Elle utilise les stats de ton build PoB2 et la pénalité de résistance de l'acte."
+                  )}
                 </p>
                 <div className="grid gap-1.5">
                   {[
-                    "What is my highest-impact gear upgrade right now?",
-                    "How should I cap my missing resistances without losing DPS?",
-                    "Which support gem swap gives the biggest damage boost?",
+                    tr("What is my highest-impact gear upgrade right now?", "Quelle pièce d'équipement améliorer en priorité ?"),
+                    tr(
+                      "How should I cap my missing resistances without losing DPS?",
+                      "Comment caper mes résistances manquantes sans perdre de DPS ?"
+                    ),
+                    tr(
+                      "Which support gem swap gives the biggest damage boost?",
+                      "Quelle gemme de soutien changer pour le plus gros gain de dégâts ?"
+                    ),
                   ].map((q) => (
                     <button
                       key={q}
@@ -1334,7 +1792,7 @@ export default function OverlayHUD() {
                     ) : (
                       <span className="inline-flex items-center gap-1.5 text-[#a69590]">
                         <Loader2 className="h-3 w-3 animate-spin text-[#dfba78]" />
-                        Thinking...
+                        {tr("Thinking...", "Réflexion...")}
                       </span>
                     )
                   ) : (
@@ -1355,7 +1813,7 @@ export default function OverlayHUD() {
                   className="accent-[#dfba78]"
                 />
                 <span className="truncate">
-                  Attach compared item:{" "}
+                  {tr("Attach compared item:", "Joindre l'objet comparé :")}{" "}
                   <strong className="text-[#dfba78]">
                     {comparison.candidate.name || comparison.candidate.base_type}
                   </strong>
@@ -1373,7 +1831,7 @@ export default function OverlayHUD() {
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ask about your build, item, or passive..."
+                placeholder={tr("Ask about your build, item, or passive...", "Une question sur ton build, un objet, un passif...")}
                 className="min-w-0 flex-1 rounded-md border border-[#3a2224] bg-[#080405] px-2.5 py-2 text-xs text-[#efe6da] placeholder:text-[#705e59] focus:border-[#dfba78] focus:outline-none"
               />
               {isStreaming ? (
@@ -1384,7 +1842,7 @@ export default function OverlayHUD() {
                     abortRef.current?.abort();
                   }}
                   className="rounded-md border border-rose-500/50 bg-rose-600/20 p-2 text-rose-200 hover:bg-rose-600/30"
-                  title="Stop generation"
+                  title={tr("Stop generation", "Arrêter")}
                 >
                   <Square className="h-3.5 w-3.5" />
                 </button>
@@ -1393,13 +1851,162 @@ export default function OverlayHUD() {
                   type="submit"
                   disabled={!chatInput.trim()}
                   className="rounded-md border border-[#c94648] bg-[#9e2a2b] p-2 text-[#fff8f0] hover:bg-[#b83335] disabled:opacity-45"
-                  title="Send"
+                  title={tr("Send", "Envoyer")}
                 >
                   <Send className="h-3.5 w-3.5" />
                 </button>
               )}
             </form>
           </div>
+        </div>
+      )}
+
+      {/* LOCAL PATCH: sale queue - TAB 4: VENTES */}
+      {drawerTab === "sell" && (
+        <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+          {renderPriceOff()}
+          <div className="rounded-lg border border-[#4a3a22] bg-[#110809] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-serif text-xs font-semibold text-[#dfba78]">Mode vente</span>
+              <button
+                type="button"
+                disabled={sellBusy || !sellQueue}
+                onClick={() => runSell(() => setSellMode(!sellQueue?.enabled))}
+                className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                  sellQueue?.enabled
+                    ? "border-[#c9a646] bg-[#8a6a1f] text-[#fff8f0]"
+                    : "border-[#3a2224] bg-[#160c0d] text-[#9d8a84] hover:text-[#efe6da]"
+                }`}
+              >
+                {sellQueue?.enabled ? "Activé" : "Désactivé"}
+              </button>
+            </div>
+            <p className="mt-2 text-[11px] leading-snug text-[#a89a85]">
+              {sellQueue?.enabled
+                ? "Chaque Ctrl+C en jeu ajoute l'objet ici et l'estime sur le marché, sans ouvrir la comparaison. Le raccourci de comparaison compare toujours."
+                : "Active-le, puis survole chaque objet à vendre et fais Ctrl+C. Désactivé, Ctrl+C compare l'objet comme d'habitude."}
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#c5b4ad]">
+              {sellQueue?.items.length ?? 0} objet(s)
+              {sellQueue && sellQueue.pending > 0 ? ` · ${sellQueue.pending} en cours d'estimation` : ""}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={sellBusy || !sellQueue?.items.length}
+                onClick={() => runSell(refreshSellQueue)}
+                className="flex items-center gap-1 rounded border border-[#3a2224] bg-[#160c0d] px-2 py-1 text-[11px] text-[#dfba78] hover:border-[#dfba78]/70 disabled:opacity-40"
+                title="Relancer l'estimation de tous les objets"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Actualiser
+              </button>
+              <button
+                type="button"
+                disabled={sellBusy || !sellQueue?.items.length}
+                onClick={() => runSell(clearSellQueue)}
+                className="flex items-center gap-1 rounded border border-[#3a2224] bg-[#160c0d] px-2 py-1 text-[11px] text-[#9d8a84] hover:text-rose-200 disabled:opacity-40"
+                title="Vider la liste"
+              >
+                <Trash2 className="h-3 w-3" />
+                Vider
+              </button>
+            </div>
+          </div>
+
+          {sellError && (
+            <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-rose-200">{sellError}</div>
+          )}
+
+          {sellQueue && sellQueue.items.length === 0 && (
+            <div className="rounded-md border border-dashed border-[#3a2224] px-3 py-4 text-center text-[11px] text-[#8a7066]">
+              Aucun objet. Active le mode vente puis fais Ctrl+C sur les objets de ton inventaire.
+            </div>
+          )}
+
+          <ul className="space-y-1.5">
+            {sellQueue?.items.map((it) => {
+              const r = it.result;
+              const level = r?.verdict?.level;
+              const levelClass =
+                level === "high" || level === "sell"
+                  ? "text-[#7fd17f]"
+                  : level === "none"
+                    ? "text-[#e07a7a]"
+                    : "text-[#e8c66a]";
+              const rarity = (it.rarity || "").toLowerCase();
+              const nameClass = rarity.startsWith("uni")
+                ? "text-[#d0884a]"
+                : rarity.startsWith("rar")
+                  ? "text-[#e8d36a]"
+                  : rarity.startsWith("mag")
+                    ? "text-[#8fa8ff]"
+                    : "text-[#efe6da]";
+              return (
+                <li key={it.id} className="rounded-md border border-[#2c191b] bg-[#100809] px-2.5 py-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className={`truncate font-semibold ${nameClass}`}>{it.name}</div>
+                      {it.base && <div className="truncate text-[10.5px] text-[#8a7066]">{it.base}</div>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => runSell(() => removeSellItem(it.id))}
+                      className="shrink-0 rounded p-0.5 text-[#8a7066] hover:text-rose-300"
+                      title="Retirer de la liste"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                  {it.status === "pending" && <div className="mt-1 text-[#8a7066]">En attente d'estimation…</div>}
+                  {it.status === "pricing" && (
+                    <div className="mt-1 flex items-center gap-1 text-[#c5b4ad]">
+                      <Loader2 className="h-3 w-3 animate-spin" /> Estimation sur le marché…
+                    </div>
+                  )}
+                  {it.status === "waiting" && <div className="mt-1 text-[#e8c66a]">{it.note}</div>}
+                  {it.status === "error" && (
+                    <div className="mt-1 text-[#e8c66a]">
+                      {isPriceOffMessage(r?.message)
+                        ? "Pas estimé : l'estimation des prix est coupée (voir en haut)."
+                        : r?.message || "Prix impossible à estimer."}
+                    </div>
+                  )}
+                  {it.status === "done" && r && (
+                    <div className="mt-1 space-y-0.5">
+                      <div className={`font-semibold ${levelClass}`}>{r.verdict?.label}</div>
+                      {r.price ? (
+                        <div className="text-[#efe6da]">
+                          Typique : <strong>{r.price.median}</strong> {r.price.currency_fr || r.price.currency}
+                          <span className="text-[#a89a85]"> · dès {r.price.min} · {r.total ?? 0} annonce(s)</span>
+                        </div>
+                      ) : (
+                        r.verdict?.detail && <div className="text-[#a89a85]">{r.verdict.detail}</div>
+                      )}
+                      {r.url && (
+                        <a
+                          href={r.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block text-[#dfba78] underline hover:text-[#f0d49a]"
+                        >
+                          Voir sur le site de trade
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          <p className="text-[10.5px] leading-snug text-[#8a7066]">
+            Prix demandés sur le site de trade (achat direct), pas des ventes conclues. La liste se vide quand
+            l&apos;outil est fermé. Objets non identifiés : identifie-les puis refais Ctrl+C.
+          </p>
         </div>
       )}
 
@@ -1410,7 +2017,7 @@ export default function OverlayHUD() {
           <div className="rounded-lg border border-[#382123] bg-[#110809] p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="font-serif text-xs font-semibold text-[#dfba78]">
-                Active Build Environment
+                {tr("Active Build Environment", "Build actif")}
               </span>
               <button
                 type="button"
@@ -1419,29 +2026,34 @@ export default function OverlayHUD() {
                 className="inline-flex items-center gap-1 rounded border border-[#543427] bg-[#1a0e10] px-2 py-1 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${isRefreshingPoB ? "animate-spin" : ""}`} />
-                Refresh PoB2
+                {tr("Refresh PoB2", "Actualiser PoB2")}
               </button>
             </div>
 
             {confirmRefreshPoB && (
               <div className="mb-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] leading-snug text-amber-200">
-                This loads the build last saved in PoB2. If it is this character, it replaces{" "}
-                {localChanges.length} local change{localChanges.length === 1 ? "" : "s"}. Another character
-                opens in its own chat.
+                {tr(
+                  `This loads the build last saved in PoB2. If it is this character, it replaces ${localChanges.length} local change${
+                    localChanges.length === 1 ? "" : "s"
+                  }. Another character opens in its own chat.`,
+                  `Charge le dernier build enregistré dans PoB2. Si c'est ce personnage, il remplace ${localChanges.length} modification${
+                    localChanges.length === 1 ? " locale" : "s locales"
+                  }. Un autre personnage s'ouvre dans sa propre discussion.`
+                )}
                 <div className="mt-1.5 flex gap-1.5">
                   <button
                     type="button"
                     onClick={runRefreshPoB}
                     className="rounded border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 font-medium text-amber-100 hover:bg-amber-500/30"
                   >
-                    Refresh
+                    {tr("Refresh", "Actualiser")}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmRefreshPoB(false)}
                     className="rounded border border-[#3a2224] bg-[#140a0b] px-2 py-0.5 text-[#d6c9bf] hover:text-[#efe6da]"
                   >
-                    Cancel
+                    {tr("Cancel", "Annuler")}
                   </button>
                 </div>
               </div>
@@ -1461,7 +2073,8 @@ export default function OverlayHUD() {
               </select>
             ) : (
               <p className="text-[11px] text-[#9b8984]">
-                Click <strong>Refresh PoB2</strong> or import a build in the main workspace.
+                {tr("Click", "Clique sur")} <strong>{tr("Refresh PoB2", "Actualiser PoB2")}</strong>{" "}
+                {tr("or import a build in the main workspace.", "ou importe un build dans l'appli principale.")}
               </p>
             )}
 
@@ -1484,7 +2097,7 @@ export default function OverlayHUD() {
             <div className="mb-1.5 flex items-center justify-between">
               <span className="flex items-center gap-1.5 font-serif text-xs font-semibold text-[#dfba78]">
                 <MapPin className="h-3.5 w-3.5" />
-                Live Client.txt Tracker
+                {tr("Live Client.txt Tracker", "Suivi Client.txt en direct")}
               </span>
               <span
                 className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
@@ -1493,31 +2106,35 @@ export default function OverlayHUD() {
                     : "bg-zinc-700/30 text-zinc-400"
                 }`}
               >
-                {clientLog?.found ? "Connected" : "Not Found"}
+                {clientLog?.found ? tr("Connected", "Connecté") : tr("Not Found", "Introuvable")}
               </span>
             </div>
 
             {clientLog?.zone ? (
               <div className="mb-2 space-y-1 text-[11.5px]">
                 <div className="flex items-center justify-between">
-                  <span className="text-[#9e8a84]">Current Zone</span>
+                  <span className="text-[#9e8a84]">{tr("Current Zone", "Zone actuelle")}</span>
                   <span className="font-medium text-[#efe6da]">
                     {clientLog.zone}
-                    {clientLog.area_level ? ` (Area Lv ${clientLog.area_level})` : ""}
+                    {clientLog.area_level ? tr(` (Area Lv ${clientLog.area_level})`, ` (niv. de zone ${clientLog.area_level})`) : ""}
                   </span>
                 </div>
                 {clientLog.character_level && (
                   <div className="flex items-center justify-between">
-                    <span className="text-[#9e8a84]">Character</span>
+                    <span className="text-[#9e8a84]">{tr("Character", "Personnage")}</span>
                     <span className="font-medium text-[#dfba78]">
-                      {clientLog.character_name} · Lv {clientLog.character_level}
+                      {clientLog.character_name} · {tr("Lv", "Niv.")} {clientLog.character_level}
                     </span>
                   </div>
                 )}
               </div>
             ) : (
               <p className="mb-2 text-[11px] text-[#9b8984]">
-                Reads PoE 2&apos;s <code className="text-[#dfba78]">logs/Client.txt</code> in read-only mode to track your active zone &amp; level-ups.
+                {tr("Reads PoE 2's", "Lit le fichier")} <code className="text-[#dfba78]">logs/Client.txt</code>{" "}
+                {tr(
+                  "in read-only mode to track your active zone & level-ups.",
+                  "de PoE 2 en lecture seule pour suivre ta zone et tes montées de niveau."
+                )}
               </p>
             )}
 
@@ -1534,7 +2151,7 @@ export default function OverlayHUD() {
                 onClick={() => updatePref({ client_txt_path: customLogPath })}
                 className="shrink-0 rounded border border-[#4c2d23] bg-[#1a0e10] px-2 py-1 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78]"
               >
-                Set
+                {tr("Set", "Valider")}
               </button>
             </div>
           </div>
@@ -1542,11 +2159,11 @@ export default function OverlayHUD() {
           {/* Overlay Behavior & Hotkeys */}
           <div className="space-y-2.5 rounded-lg border border-[#382123] bg-[#110809] p-3">
             <div className="font-serif text-xs font-semibold text-[#dfba78]">
-              Overlay Controls
+              {tr("Overlay Controls", "Réglages de l'overlay")}
             </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-2">
-              <span className="text-[#d6c9bf]">Auto-Compare on PoE 2 Ctrl+C</span>
+              <span className="text-[#d6c9bf]">{tr("Auto-Compare on PoE 2 Ctrl+C", "Comparer à chaque Ctrl+C dans PoE 2")}</span>
               <input
                 type="checkbox"
                 checked={prefs.auto_compare_clipboard}
@@ -1556,7 +2173,7 @@ export default function OverlayHUD() {
             </label>
 
             <label className="flex cursor-pointer items-center justify-between gap-2">
-              <span className="text-[#d6c9bf]">Auto-Hide outside Path of Exile 2</span>
+              <span className="text-[#d6c9bf]">{tr("Auto-Hide outside Path of Exile 2", "Masquer hors de Path of Exile 2")}</span>
               <input
                 type="checkbox"
                 checked={prefs.auto_hide_outside_poe2}
@@ -1567,7 +2184,7 @@ export default function OverlayHUD() {
 
             <div>
               <div className="mb-1 flex items-center justify-between text-[11px] text-[#b4a19b]">
-                <span>Overlay Opacity</span>
+                <span>{tr("Overlay Opacity", "Opacité de l'overlay")}</span>
                 <span className="font-mono text-[#dfba78]">
                   {Math.round(prefs.opacity * 100)}%
                 </span>
@@ -1583,30 +2200,78 @@ export default function OverlayHUD() {
               />
             </div>
 
+            {/* LOCAL PATCH: resizable panels */}
+            {isNative && panelSizes && (
+              <div className="space-y-2 rounded border border-[#3a2620] bg-black/20 p-2">
+                {(
+                  [
+                    ["drawer", "Taille du volet"],
+                    ["compare", "Taille de la comparaison"],
+                  ] as [PanelMode, string][]
+                ).map(([panel, title]) => (
+                  <div key={panel} className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-[#b4a19b]">
+                      <span>{title}</span>
+                      <button
+                        type="button"
+                        onClick={() => handlePanelReset(panel)}
+                        className="rounded border border-[#4c2d23] px-1.5 py-0.5 text-[10px] text-[#dfba78] hover:border-[#dfba78]"
+                      >
+                        Par défaut
+                      </button>
+                    </div>
+                    {(["width", "height"] as const).map((dim) => {
+                      const [min, max] = PANEL_LIMITS[panel][dim === "width" ? "w" : "h"];
+                      return (
+                        <div key={dim}>
+                          <div className="flex items-center justify-between text-[10px] text-[#8f7e78]">
+                            <span>{dim === "width" ? "Largeur" : "Hauteur"}</span>
+                            <span className="font-mono text-[#dfba78]">{panelSizes[panel][dim]} px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={min}
+                            max={max}
+                            step={10}
+                            value={panelSizes[panel][dim]}
+                            onChange={(e) => handlePanelSize(panel, dim, parseInt(e.target.value, 10))}
+                            className="w-full cursor-pointer accent-[#dfba78]"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+
             {isNative && (
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[#d6c9bf]">Drawer key</span>
+                <span className="text-[#d6c9bf]">{tr("Drawer key", "Touche du panneau")}</span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={isCapturingKey ? stopKeyCapture : startKeyCapture}
-                    title="Click, then press the key you want (Ctrl/Alt/Shift combos work). Esc cancels."
+                    title={tr(
+                      "Click, then press the key you want (Ctrl/Alt/Shift combos work). Esc cancels.",
+                      "Clique, puis appuie sur la touche voulue (Ctrl/Alt/Maj acceptés). Échap annule."
+                    )}
                     className={`min-w-[84px] rounded border px-2 py-1 font-mono text-[11px] font-semibold transition ${
                       isCapturingKey
                         ? "animate-pulse border-[#dfba78] bg-[#2a1a12] text-[#fff7ef]"
                         : "border-[#4c2d23] bg-[#1a0e10] text-[#dfba78] hover:border-[#dfba78]"
                     }`}
                   >
-                    {isCapturingKey ? "Press a key…" : drawerKey}
+                    {isCapturingKey ? tr("Press a key…", "Appuie sur une touche…") : drawerKey}
                   </button>
                   {drawerKey !== '"' && !isCapturingKey && (
                     <button
                       type="button"
                       onClick={resetDrawerKey}
-                      title='Reset to the default " key'
+                      title={tr('Reset to the default " key', 'Revenir à la touche " par défaut')}
                       className="rounded border border-[#382123] px-1.5 py-1 text-[10.5px] text-[#8f7a74] hover:border-[#dfba78] hover:text-[#dfba78]"
                     >
-                      Reset
+                      {tr("Reset", "Par défaut")}
                     </button>
                   )}
                 </div>
@@ -1615,16 +2280,16 @@ export default function OverlayHUD() {
 
             <div className="grid grid-cols-2 gap-1.5 pt-1 font-mono text-[10.5px] text-[#b29e98]">
               <div className="rounded border border-[#291719] bg-[#0b0607] px-2 py-1">
-                <strong className="text-[#dfba78]">{drawerKey}</strong> Toggle Drawer
+                <strong className="text-[#dfba78]">{drawerKey}</strong> {tr("Toggle Drawer", "Ouvrir/fermer le panneau")}
               </div>
               <div className="rounded border border-[#291719] bg-[#0b0607] px-2 py-1">
-                <strong className="text-[#dfba78]">Ctrl+C</strong> Auto Compare
+                <strong className="text-[#dfba78]">Ctrl+C</strong> {tr("Auto Compare", "Comparer")}
               </div>
               <div className="rounded border border-[#291719] bg-[#0b0607] px-2 py-1">
-                <strong className="text-[#dfba78]">Esc</strong> Mini HUD
+                <strong className="text-[#dfba78]">{tr("Esc", "Échap")}</strong> {tr("Mini HUD", "Mini HUD")}
               </div>
               <div className="rounded border border-[#291719] bg-[#0b0607] px-2 py-1">
-                <strong className="text-[#dfba78]">×</strong> Quit Overlay
+                <strong className="text-[#dfba78]">×</strong> {tr("Quit Overlay", "Quitter l'overlay")}
               </div>
             </div>
 
@@ -1636,7 +2301,7 @@ export default function OverlayHUD() {
                   className="flex flex-1 items-center justify-center gap-1 rounded border border-[#4c2d23] bg-[#190e10] py-1.5 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78]"
                 >
                   <Lock className="h-3 w-3" />
-                  Lock Mini HUD
+                  {tr("Lock Mini HUD", "Verrouiller le mini HUD")}
                 </button>
                 <button
                   type="button"
@@ -1648,7 +2313,7 @@ export default function OverlayHUD() {
                   ) : (
                     <Eye className="h-3 w-3" />
                   )}
-                  Quit Overlay
+                  {tr("Quit Overlay", "Quitter l'overlay")}
                 </button>
               </div>
             )}
@@ -1659,24 +2324,8 @@ export default function OverlayHUD() {
       {/* Footer */}
       <div className="flex items-center justify-between gap-2 border-t border-[#2e1a1c] bg-[#100809] px-3 py-2">
         <span className="truncate font-mono text-[10px] text-[#8a7671]">
-          {drawerKey} Drawer · Ctrl+C Compare · Esc Mini
+          {drawerKey} {tr("Drawer", "panneau")} · Ctrl+C {tr("Compare", "comparer")} · {tr("Esc Mini", "Échap mini")}
         </span>
-        <button
-          type="button"
-          onClick={() => {
-            const bridge = getBridge();
-            if (bridge?.open_support_url) {
-              void bridge.open_support_url();
-            } else {
-              window.open(SUPPORT_URL, "_blank", "noopener,noreferrer");
-            }
-          }}
-          title="Support Path of Assistant (Buy me a coffee)"
-          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#b58a42]/80 bg-gradient-to-b from-[#24170c] to-[#150d07] px-3 py-1 text-xs font-semibold text-[#f2d291] shadow-[0_0_12px_rgba(223,186,120,0.12)] transition hover:border-[#ebd094] hover:text-[#fff0c9]"
-        >
-          <Heart className="h-3.5 w-3.5 shrink-0 text-[#dfba78]" />
-          <span>Support</span>
-        </button>
       </div>
     </div>
   );

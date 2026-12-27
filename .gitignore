@@ -44,3 +44,14 @@ backend/data/server_port.txt
 backend/data/server.pid
 backend/data/trade_data_cache.json*
 backend/data/pob_gems.json
+
+# LOCAL PATCH: Path of All 2 - personal files and the update signing key never go to GitHub
+_cles-signature/
+_install/
+install-log.txt
+mise-a-jour-log.txt
+diagnostic-ia-log.txt
+filtre-ours-regles.txt
+python/
+wheels/
+pob2/

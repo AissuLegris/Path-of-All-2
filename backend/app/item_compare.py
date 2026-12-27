@@ -19,6 +19,9 @@ from app.weapon_dps import weapon_dps_from_base
 # Maps PoE 2 Item Class strings (case-insensitive, English + Turkish) to PoB2 / Mobalytics paperdoll slot keys.
 WEAPON_CLASSES = {
     # English
+    # LOCAL PATCH: talismans are two-handed Druid weapons ("Roaring Talisman" used to match "ring")
+    "talismans",
+    "talisman",
     "bows",
     "crossbows",
     "quarterstaves",
@@ -206,7 +209,7 @@ def infer_candidate_slots(item: dict[str, Any]) -> list[str]:
 
     # Fallback: infer from base_type when Item Class header was omitted or unknown locale
     base = (item.get("base_type") or item.get("name") or "").lower()
-    if any(k in base for k in ("bow", "crossbow", "quarterstaff", "staff", "wand", "sceptre", "mace", "sword", "axe", "spear", "flail", "yay", "arbalet", "asa", "değnek", "kılıç", "balta", "gürz", "mızrak")):
+    if any(k in base for k in ("talisman", "bow", "crossbow", "quarterstaff", "staff", "wand", "sceptre", "mace", "sword", "axe", "spear", "flail", "yay", "arbalet", "asa", "değnek", "kılıç", "balta", "gürz", "mızrak")):
         return ["mainHand"]
     if any(k in base for k in ("quiver", "shield", "focus", "buckler", "okluk", "kalkan", "odak")):
         return ["offHand"]

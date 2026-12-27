@@ -1,3 +1,16 @@
+# Path of All 2
+
+**Le compagnon Path of Exile 2 en français, tout-en-un pour Windows.** Overlay en jeu (comparaison d'objets calculée par Path of Building 2, prix, ventes, apport de chaque ligne), meilleurs nœuds passifs, assistant de craft, chat IA gratuit (Gemini ou IA locale).
+
+- **Installer :** [dernière version](https://github.com/AissuLegris/Path-of-All-2/releases/latest) > `PathOfAll2-Setup.exe`. Python et Path of Building 2 sont inclus.
+- **Mises à jour :** proposées dans l'appli, signées et vérifiées avant installation.
+- **Sécurité :** aucun agent IA en ligne de commande n'est lancé ; l'IA n'a accès qu'aux fonctions de l'appli. Détails : [CORRECTIF-SECURITE.md](CORRECTIF-SECURITE.md).
+- **Origine :** fork de [Path of Assistant](https://github.com/ariftahab/path-of-assistant) d'Arif Taha (licence MIT, conservée dans [LICENSE](LICENSE)). Path of Building 2 est sous licence MIT ([PathOfBuildingCommunity](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2)). Projet de fans, non affilié à Grinding Gear Games.
+
+---
+
+*Documentation d'origine (anglais) :*
+
 <div align="center">
 
 <img src="assets/poe2-oracle.png" alt="Path of Assistant logo" width="84" />
@@ -10,7 +23,6 @@
 <p>
   <a href="https://github.com/ariftahab/path-of-assistant/releases/latest"><img src="https://img.shields.io/github/v/release/ariftahab/path-of-assistant?style=flat-square&color=9a2c2c&labelColor=161113&label=release" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ariftahab/path-of-assistant?style=flat-square&color=5c1d23&labelColor=161113" alt="MIT License" /></a>
-  <a href="https://buymeacoffee.com/ariftahab"><img src="https://img.shields.io/badge/support-%E2%99%A5-c4272c?style=flat-square&labelColor=161113" alt="Support Path of Assistant" /></a>
 </p>
 
 <p>
@@ -283,7 +295,7 @@ path-of-assistant/
 
 <p align="center">
   <br />
-  If Path of Assistant helps your build, consider <a href="https://github.com/ariftahab/path-of-assistant"><strong>starring the repo</strong></a> or <a href="https://buymeacoffee.com/ariftahab"><strong>supporting the project</strong></a> ♥
+  If Path of Assistant helps your build, consider <a href="https://github.com/ariftahab/path-of-assistant"><strong>starring the repo</strong></a> ♥
   <br />
   <sub>Independent fan-made open-source project under the <a href="LICENSE">MIT License</a>. Not affiliated with or endorsed by Grinding Gear Games. Path of Exile 2 is a trademark of Grinding Gear Games.</sub>
 </p>

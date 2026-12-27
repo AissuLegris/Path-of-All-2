@@ -1023,3 +1023,179 @@ export function setBuildGuideStage(sessionId: string, stage: number) {
 export function deleteBuildGuide(sessionId: string) {
   return guideRequest(`?session_id=${encodeURIComponent(sessionId)}`, { method: "DELETE" });
 }
+
+// LOCAL PATCH: saved PoB2 build files (newest first), polled by the overlay to auto-refresh
+export async function listLocalPoB2Builds(): Promise<
+  { name: string; path: string; modified_at: number }[]
+> {
+  const res = await fetch(`${API_BASE}/api/pob/local-builds`);
+  if (!res.ok) throw new Error(`Local PoB2 builds unavailable (${res.status})`);
+  const data = await res.json();
+  return Array.isArray(data?.builds) ? data.builds : [];
+}
+
+// LOCAL PATCH: market value of a copied item (official trade site, rate-limited, no AI)
+export interface ItemValueResult {
+  error?: string;
+  message?: string;
+  summary?: string;
+  url?: string;
+  total?: number;
+  mode?: "unique" | "mods";
+  used_mods?: string[];
+  dropped_mods?: string[];
+  price?: {
+    currency: string;
+    currency_fr?: string;
+    min: number;
+    median: number;
+    max: number;
+    listings: number;
+  } | null;
+  verdict?: { level: "high" | "sell" | "low" | "none" | "unknown"; label: string; detail: string };
+}
+
+export async function priceOverlayItem(rawText: string): Promise<ItemValueResult> {
+  const res = await fetch(`${API_BASE}/api/overlay/price-item`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ raw_text: rawText }),
+  });
+  if (!res.ok) {
+    throw new Error(`Estimation du prix impossible (${res.status})`);
+  }
+  return res.json();
+}
+
+
+// LOCAL PATCH: sale queue ("Ventes" tab)
+export interface SellQueueItem {
+  id: string;
+  name: string;
+  base: string;
+  rarity: string;
+  item_class: string;
+  added_at: number;
+  status: "pending" | "pricing" | "waiting" | "done" | "error";
+  note: string;
+  result: ItemValueResult | null;
+}
+
+export interface SellQueueState {
+  enabled: boolean;
+  max_items: number;
+  pending: number;
+  items: SellQueueItem[];
+}
+
+async function sellQueueCall(path: string, body?: unknown): Promise<SellQueueState> {
+  const res = await fetch(`${API_BASE}/api/overlay/sell-queue${path}`, {
+    method: body === undefined && path === "" ? "GET" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`File de vente indisponible (${res.status})`);
+  return res.json();
+}
+
+export const getSellQueue = () => sellQueueCall("");
+export const setSellMode = (enabled: boolean) => sellQueueCall("/mode", { enabled });
+export const removeSellItem = (id: string) => sellQueueCall("/remove", { id });
+export const refreshSellQueue = () => sellQueueCall("/refresh", {});
+export const clearSellQueue = () => sellQueueCall("/clear", {});
+
+// ---------------------------------------------------------------------------
+// LOCAL PATCH: best passive points (PoB2 tests every reachable node)
+// ---------------------------------------------------------------------------
+export interface NodeGain {
+  dps_pct: number | null;
+  ehp_pct: number | null;
+  life: number;
+  energy_shield: number;
+  score: number;
+  resistances?: Record<string, number>;
+}
+
+export interface BestNode {
+  id: string;
+  name: string;
+  type: string;
+  distance: number;
+  lines: string[];
+  path: { id: string; name: string; type: string }[];
+  node_gain: NodeGain;
+  path_gain: NodeGain | null;
+  per_point: number;
+  exact_path: boolean;
+}
+
+export interface BestNodesResult {
+  dps_stat: string;
+  best: BestNode[];
+  damage: BestNode[];
+  defence: BestNode[];
+  tested: number | null;
+  truncated: boolean;
+  cached: boolean;
+}
+
+export async function getBestNodes(sessionId: string, maxDistance = 6): Promise<BestNodesResult> {
+  return postItemCheck("/api/tree/best-nodes", { session_id: sessionId, max_distance: maxDistance });
+}
+
+// LOCAL PATCH: what each explicit line of a compared item gives, and which to reforge
+export interface ModImpactLine {
+  line: string;
+  gain: NodeGain | null;
+  useless: boolean | null;
+  crafted?: boolean;
+  fractured?: boolean;
+  desecrated?: boolean;
+  unsupported?: boolean;
+}
+
+export interface ModImpactResult {
+  slot: string | null;
+  dps_stat: string;
+  item_gain: NodeGain;
+  lines: ModImpactLine[];
+  reforge_order: string[];
+}
+
+export async function getModImpact(rawText: string, sessionId?: string | null, slot?: string | null): Promise<ModImpactResult> {
+  return postItemCheck("/api/overlay/mod-impact", { raw_text: rawText, session_id: sessionId || null, slot: slot || null });
+}
+
+// LOCAL PATCH: crafting assistant
+export interface CraftTier { id: string; tier: number; level: number; lines: string[]; affix: string; weight: number }
+export interface CraftFamily { key: string; type: "Prefix" | "Suffix"; group: string; text: string; tiers: CraftTier[] }
+export interface CraftPool { base: string; item_level: number; families: CraftFamily[] }
+export interface CraftMethod {
+  key: string;
+  name: string;
+  steps: string[];
+  p_success: number;
+  tries: number | null;
+  currency_per_try: Record<string, number> | null;
+  expected_currency: Record<string, number> | null;
+  expected_cost_exalted: number | null;
+  note?: string;
+}
+export interface CraftPlan {
+  base: string;
+  item_level: number;
+  wanted: { key: string; text: string; type: string; min_tier: number }[];
+  methods: CraftMethod[];
+  cheapest: string | null;
+  rates: Record<string, number>;
+  weights_estimated: boolean;
+}
+export interface CraftSource { session_id?: string | null; slot?: string | null; base?: string | null; item_level?: number | null }
+
+export async function getCraftPool(src: CraftSource): Promise<CraftPool> {
+  return postItemCheck("/api/craft/pool", src);
+}
+
+export async function getCraftPlan(src: CraftSource, wanted: { key: string; min_tier: number }[]): Promise<CraftPlan> {
+  return postItemCheck("/api/craft/plan", { ...src, wanted });
+}

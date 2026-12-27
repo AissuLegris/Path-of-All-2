@@ -20,10 +20,16 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
-GITHUB_REPO = "ariftahab/path-of-assistant"
+# LOCAL PATCH: signed updates - Path of All 2 releases, signed with the project's Ed25519 key.
+# The private key never leaves the project owner (a GitHub Actions secret); every update archive is
+# checked against this public key before a single file is written.
+GITHUB_REPO = "AissuLegris/Path-of-All-2"
+UPDATE_PUBLIC_KEY_B64 = "MlaOy5HnsGCgs7kS1vBzAAwr+qG7IMeoW5BgYqNBw5w="
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_LATEST_RELEASE_URL = f"{GITHUB_REPO_URL}/releases/latest"
-RELEASE_ASSET_NAME = "PathOfAssistant-win.zip"
+RELEASE_ASSET_NAME = "PathOfAll2-update.zip"
+SIGNATURE_ASSET_NAME = RELEASE_ASSET_NAME + ".sig"
+MAX_SIGNATURE_BYTES = 4096
 ALLOWED_DOWNLOAD_HOSTS = frozenset(
     {
         "github.com",
@@ -53,6 +59,10 @@ PROTECTED_EXACT = frozenset(
 )
 PROTECTED_PREFIXES = (
     ".git/",
+    "python/",  # LOCAL PATCH: the bundled Python, PoB2 and wheels of the installer are never touched
+    "pob2/",
+    "wheels/",
+    "_cles-signature/",
     ".venv/",
     "venv/",
     "backend/.venv/",
@@ -72,7 +82,7 @@ PROTECTED_DATA_PREFIXES = (
 
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?$")
 _APP_VERSION_RE = re.compile(r'^\s*version="([^"]+)"', re.MULTILINE)
-RESTART_MESSAGE = "Restart Path of Assistant to finish the update."
+RESTART_MESSAGE = "Redémarre Path of All 2 pour terminer la mise à jour."
 # Left behind by an update until the server restarts; launch_app.ps1 reads it. Contains "pip" when
 # the Python packages must be installed while the server (which locks them on Windows) is stopped.
 RESTART_FLAG = "backend/data/update_pending.txt"
@@ -114,6 +124,28 @@ def is_protected_path(rel_posix: str) -> bool:
         if name.endswith(".log") or any(name.startswith(p) for p in PROTECTED_DATA_PREFIXES):
             return True
     return False
+
+
+class SignatureError(RuntimeError):
+    """The update archive is not signed by the project key: nothing is installed."""
+
+
+def verify_update_signature(data: bytes, signature_text: str, public_key_b64: str = UPDATE_PUBLIC_KEY_B64) -> None:
+    """LOCAL PATCH: signed updates - raise SignatureError unless ``signature_text`` signs ``data``."""
+    import base64
+    import binascii
+
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError as exc:  # pragma: no cover - cryptography is in requirements.txt
+        raise SignatureError("Vérification de signature impossible (module cryptography absent).") from exc
+    try:
+        signature = base64.b64decode(signature_text.strip(), validate=True)
+        key = Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64))
+        key.verify(signature, data)
+    except (InvalidSignature, binascii.Error, ValueError) as exc:
+        raise SignatureError("Mise à jour refusée : signature invalide (archive modifiée ou non officielle).") from exc
 
 
 def _is_allowed_https_url(url: str) -> bool:
@@ -349,13 +381,16 @@ async def _fetch_latest_release(current_version: str) -> tuple[dict[str, str] | 
     tag_quoted = quote(tag, safe=".-_+~")
     html_url = f"{GITHUB_REPO_URL}/releases/tag/{tag_quoted}"
     asset_url = f"{GITHUB_REPO_URL}/releases/download/{tag_quoted}/{RELEASE_ASSET_NAME}"
-    zipball_url = f"{GITHUB_REPO_URL}/archive/refs/tags/{tag_quoted}.zip"
+    signature_url = f"{GITHUB_REPO_URL}/releases/download/{tag_quoted}/{SIGNATURE_ASSET_NAME}"
+    # LOCAL PATCH: signed updates - the unsigned source zipball is never installed
+    zipball_url = ""
 
     return {
         "tag_name": tag,
         "version": tag.lstrip("vV"),
         "html_url": html_url,
         "asset_url": asset_url,
+        "signature_url": signature_url,
         "zipball_url": zipball_url,
     }, None
 
@@ -406,7 +441,7 @@ async def check_update_status(
     return result
 
 
-async def _download_zipball(url: str, current_version: str) -> bytes:
+async def _download_zipball(url: str, current_version: str, max_bytes: int = MAX_ZIP_BYTES) -> bytes:
     """Download a GitHub release zipball while validating every redirect stays on allowed HTTPS hosts."""
     headers = {"User-Agent": f"PathOfAssistant/{current_version}"}
     current_url = url
@@ -429,7 +464,7 @@ async def _download_zipball(url: str, current_version: str) -> bytes:
                 total = 0
                 async for chunk in res.aiter_bytes():
                     total += len(chunk)
-                    if total > MAX_ZIP_BYTES:
+                    if total > max_bytes:
                         raise RuntimeError("Release archive exceeded size limit.")
                     buf.write(chunk)
                 return buf.getvalue()
@@ -506,7 +541,7 @@ def _replace_files(stage: Path, backup: Path, root: Path) -> set[str]:
     return changed
 
 
-def _extract_and_apply_zip(zip_bytes: bytes, root: Path) -> tuple[set[str], bool]:
+def _extract_and_apply_zip(zip_bytes: bytes, root: Path, expected_version: str | None = None) -> tuple[set[str], bool]:
     """Validate and stage the zipball, replace non-protected files; return (changed_paths, has_prebuilt_frontend)."""
     with tempfile.TemporaryDirectory(prefix="poa_update_") as tmp:
         stage = Path(tmp).resolve() / "stage"
@@ -553,6 +588,11 @@ def _extract_and_apply_zip(zip_bytes: bytes, root: Path) -> tuple[set[str], bool
         ).is_file():
             raise RuntimeError("Downloaded archive does not look like Path of Assistant.")
 
+        if expected_version:
+            # LOCAL PATCH: signed updates - an old signed archive cannot be replayed as a new release
+            staged_version = version_on_disk(stage)
+            if (staged_version or "").lstrip("vV") != expected_version.lstrip("vV"):
+                raise RuntimeError("L'archive ne correspond pas à la version annoncée ; mise à jour annulée.")
         has_prebuilt_frontend = (stage / "frontend" / "out" / "index.html").is_file()
         changed = _replace_files(stage, Path(tmp) / "backup", root)
         return changed, has_prebuilt_frontend
@@ -708,18 +748,20 @@ async def apply_update(current_version: str, root: Path = PROJECT_ROOT) -> dict[
             elif mode == "git":
                 changed = await asyncio.to_thread(_apply_git_update, root)
             else:
+                # LOCAL PATCH: signed updates - the archive and its signature, checked before anything is written
                 asset_url = release.get("asset_url") or ""
-                zipball_url = release.get("zipball_url") or ""
-                if not asset_url and not zipball_url:
-                    raise RuntimeError("Release archive URL missing; download manually from GitHub.")
+                signature_url = release.get("signature_url") or ""
+                if not asset_url or not signature_url:
+                    raise RuntimeError("Archive de mise à jour introuvable ; télécharge-la depuis GitHub.")
+                zip_bytes = await _download_zipball(asset_url, current_version)
                 try:
-                    zip_bytes = await _download_zipball(asset_url or zipball_url, current_version)
-                except _DownloadNotFoundError:
-                    if asset_url and zipball_url and zipball_url != asset_url:
-                        zip_bytes = await _download_zipball(zipball_url, current_version)
-                    else:
-                        raise
-                changed, prebuilt_frontend = await asyncio.to_thread(_extract_and_apply_zip, zip_bytes, root)
+                    signature = await _download_zipball(signature_url, current_version, MAX_SIGNATURE_BYTES)
+                except _DownloadNotFoundError as exc:
+                    raise SignatureError("Mise à jour refusée : cette version n'est pas signée.") from exc
+                verify_update_signature(zip_bytes, signature.decode("ascii", "replace"))
+                changed, prebuilt_frontend = await asyncio.to_thread(
+                    _extract_and_apply_zip, zip_bytes, root, release["version"]
+                )
             if prebuilt_frontend:
                 warnings = await asyncio.to_thread(_post_update_steps, root, changed, prebuilt_frontend=True)
             else:

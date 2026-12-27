@@ -260,7 +260,8 @@ def test_copilot_reads_the_prompt_from_stdin():
 
 def test_copilot_may_use_tools_and_open_urls():
     args, _stdin = _spawned_turn(_run_copilot_turn, "copilot")
-    assert {"--allow-all-tools", "--allow-all-urls"} <= set(args)
+    # SECURITY PATCH: Copilot gets no blanket approval of tools or URLs
+    assert not {"--allow-all-tools", "--allow-all-urls"} & set(args)
 
 
 def test_claude_turn_streaming():

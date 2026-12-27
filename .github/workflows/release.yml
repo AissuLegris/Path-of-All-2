@@ -1,249 +1,116 @@
-name: Build Release Assets (Windows, Linux & macOS)
+name: Path of All 2 - release Windows (Setup.exe tout-en-un + mise à jour signée)
 
+# Two ways to publish a version (its number must match version= in backend/app/main.py):
+# - GitHub > Actions > this workflow > Run workflow, type the version (e.g. 2.0.1);
+# - or push a tag such as v2.0.1.
+# It builds PathOfAll2-Setup.exe and the signed update, and publishes them as a GitHub release.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "Optional existing release tag to attach assets to (leave blank to only upload workflow artifacts)"
+      version:
+        description: "Version à publier (ex. 2.0.1) ; vide = construire sans publier"
         required: false
         default: ""
+
+env:
+  RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
+  windows:
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+      - name: Version demandée = version de l'appli
+        if: env.RELEASE_VERSION != ''
+        shell: pwsh
+        run: |
+          $tag = "$env:RELEASE_VERSION".TrimStart("v")
+          $code = (Select-String -Path backend/app/main.py -Pattern '^\s*version="([^"]+)"').Matches[0].Groups[1].Value
+          if ($tag -ne $code) { Write-Error "Le tag v$tag ne correspond pas à version=""$code"" dans backend/app/main.py"; exit 1 }
+
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Build static frontend
+      - name: Interface (Next.js)
         working-directory: frontend
         shell: pwsh
         run: |
           npm ci --no-audit --no-fund
           $env:NEXT_PUBLIC_API_URL = ""
-          $env:NODE_OPTIONS = "--dns-result-order=ipv4first"
-          foreach ($attempt in 1..3) {
-            npm run build
-            if ($LASTEXITCODE -eq 0) { exit 0 }
-            Write-Host "Frontend build attempt $attempt failed (e.g. transient next/font fetch); retrying..."
-            Start-Sleep -Seconds 3
-          }
-          exit 1
+          npm run build
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: backend/requirements.txt
 
-      - name: Run backend tests
-        working-directory: backend
+      - name: Python propre pour l'installateur
         shell: pwsh
         run: |
-          python -m pip install -r requirements.txt
-          python -m pytest -v
+          # Copied before anything is installed in it: the installer ships this clean Python
+          Copy-Item -Recurse $env:pythonLocation "$env:RUNNER_TEMP\python-clean"
 
-      - name: Ensure Inno Setup 6 is installed
+      - name: Paquets Python (wheels hors ligne) et tests
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip download -r backend/requirements.txt -d "$env:RUNNER_TEMP\wheels"
+          python -m pip install -r backend/requirements.txt
+          cd backend
+          python -m pytest -q
+
+      - name: Path of Building 2 (dernière version officielle)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release view --repo PathOfBuildingCommunity/PathOfBuilding-PoE2 --json tagName -q .tagName
+          Write-Host "PoB2 $tag"
+          git clone --depth 1 --branch $tag https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2 "$env:RUNNER_TEMP\pob2"
+
+      - name: Préparer les fichiers
+        shell: pwsh
+        run: |
+          python installer/stage_release.py --python-dir "$env:RUNNER_TEMP\python-clean" --pob2-dir "$env:RUNNER_TEMP\pob2" --wheels-dir "$env:RUNNER_TEMP\wheels"
+
+      - name: Signer la mise à jour
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: python installer/sign_update.py dist/PathOfAll2-update.zip
+
+      - name: Setup.exe (Inno Setup)
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-          }
-          if (-not (Test-Path $iscc)) {
-            Write-Error "ISCC.exe not found after installing Inno Setup."
-            exit 1
-          }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path backend/app/main.py -Pattern '^\s*version="([^"]+)"').Matches[0].Groups[1].Value
+          & $iscc "/DMyAppVersion=$version" installer/PathOfAll2.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-FileHash dist/PathOfAll2-Setup.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  PathOfAll2-Setup.exe" } | Out-File dist/SHA256.txt -Encoding ascii
 
-      - name: Build Windows zip and Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PathOfAll2-windows
+          path: |
+            dist/PathOfAll2-Setup.exe
+            dist/PathOfAll2-update.zip
+            dist/PathOfAll2-update.zip.sig
+            dist/SHA256.txt
+
+      - name: Publier la release
+        if: env.RELEASE_VERSION != ''
         shell: pwsh
-        run: |
-          python installer/build_release.py --platform windows --require-inno
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: path-of-assistant-windows
-          path: |
-            dist/PathOfAssistant-Setup.exe
-            dist/PathOfAssistant-win.zip
-          if-no-files-found: error
-
-      - name: Attach assets to GitHub Release
-        if: github.event_name == 'release' || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
-        shell: pwsh
         run: |
-          gh release upload "$env:TAG_NAME" dist/PathOfAssistant-Setup.exe dist/PathOfAssistant-win.zip --clobber
-
-  build-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install LuaJIT runtime for PoB2 engine tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libluajit-5.1-2
-
-      - name: Check Linux shell scripts syntax
-        run: |
-          bash -n launch_app.sh stop_app.sh installer/setup.sh installer/install-linux.sh
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build static frontend
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          for attempt in 1 2 3; do
-            if NODE_OPTIONS="--dns-result-order=ipv4first" NEXT_PUBLIC_API_URL="" npm run build; then
-              exit 0
-            fi
-            echo "Frontend build attempt ${attempt} failed (e.g. transient next/font fetch); retrying..."
-            sleep 3
-          done
-          exit 1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: backend/requirements.txt
-
-      - name: Run backend tests on Linux
-        working-directory: backend
-        run: |
-          python -m pip install -r requirements.txt
-          python -m pytest -v
-
-      - name: Build Linux tar.gz release bundle
-        run: |
-          python installer/build_release.py --platform linux
-
-      - name: Verify Linux bundle layout and script permissions
-        run: |
-          TMP_CHECK="$(mktemp -d)"
-          tar -xzf dist/PathOfAssistant-linux.tar.gz -C "$TMP_CHECK"
-          test -f "$TMP_CHECK/PathOfAssistant/frontend/out/index.html"
-          test -x "$TMP_CHECK/PathOfAssistant/launch_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/stop_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/installer/setup.sh"
-          rm -rf "$TMP_CHECK"
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: path-of-assistant-linux
-          path: |
-            dist/PathOfAssistant-linux.tar.gz
-            installer/install-linux.sh
-          if-no-files-found: error
-
-      - name: Attach Linux assets to GitHub Release
-        if: github.event_name == 'release' || inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
-        run: |
-          gh release upload "$TAG_NAME" dist/PathOfAssistant-linux.tar.gz installer/install-linux.sh --clobber
-
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install LuaJIT runtime for PoB2 engine tests
-        run: |
-          brew install luajit
-
-      - name: Check macOS shell scripts syntax
-        run: |
-          bash -n launch_app.sh stop_app.sh installer/setup.sh installer/install-macos.sh
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build static frontend
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          for attempt in 1 2 3; do
-            if NODE_OPTIONS="--dns-result-order=ipv4first" NEXT_PUBLIC_API_URL="" npm run build; then
-              exit 0
-            fi
-            echo "Frontend build attempt ${attempt} failed (e.g. transient next/font fetch); retrying..."
-            sleep 3
-          done
-          exit 1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: backend/requirements.txt
-
-      - name: Run backend tests on macOS
-        working-directory: backend
-        run: |
-          python -m pip install -r requirements.txt
-          python -m pytest -v
-
-      - name: Build macOS tar.gz release bundle
-        run: |
-          python installer/build_release.py --platform macos
-
-      - name: Verify macOS bundle layout and script permissions
-        run: |
-          TMP_CHECK="$(mktemp -d)"
-          tar -xzf dist/PathOfAssistant-macos.tar.gz -C "$TMP_CHECK"
-          test -f "$TMP_CHECK/PathOfAssistant/frontend/out/index.html"
-          test -x "$TMP_CHECK/PathOfAssistant/launch_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/stop_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/installer/setup.sh"
-          rm -rf "$TMP_CHECK"
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: path-of-assistant-macos
-          path: |
-            dist/PathOfAssistant-macos.tar.gz
-            installer/install-macos.sh
-          if-no-files-found: error
-
-      - name: Attach macOS assets to GitHub Release
-        if: github.event_name == 'release' || inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
-        run: |
-          gh release upload "$TAG_NAME" dist/PathOfAssistant-macos.tar.gz installer/install-macos.sh --clobber
+          $tag = "v" + "$env:RELEASE_VERSION".TrimStart("v")
+          gh release create $tag dist/PathOfAll2-Setup.exe dist/PathOfAll2-update.zip dist/PathOfAll2-update.zip.sig dist/SHA256.txt --target "$env:GITHUB_SHA" --title "Path of All 2 $tag" --notes-file NOTES-VERSION.md
