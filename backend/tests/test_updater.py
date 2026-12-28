@@ -533,19 +533,25 @@ async def test_fetch_latest_release_uses_web_redirect_without_github_api(monkeyp
 
         async def head(self, url, **_kw):
             requested.append(("HEAD", url))
-            return FakeResp(302, location="https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0")
+            return FakeResp(302, location=f"{updater.GITHUB_REPO_URL}/releases/tag/v1.8.0")
 
     monkeypatch.setattr(updater.httpx, "AsyncClient", FakeClient)
     release, err = await updater._fetch_latest_release("1.7.6")
     assert err is None
     assert release is not None
-    assert requested == [("HEAD", "https://github.com/ariftahab/path-of-assistant/releases/latest")]
+    # LOCAL PATCH (Path of All 2): the repo is AissuLegris/Path-of-All-2, the
+    # update asset is the signed PathOfAll2-update.zip and there is no
+    # unsigned zipball fallback any more.
+    assert requested == [("HEAD", updater.GITHUB_LATEST_RELEASE_URL)]
+    assert updater.GITHUB_LATEST_RELEASE_URL == "https://github.com/AissuLegris/Path-of-All-2/releases/latest"
     assert all("api.github.com" not in u for _, u in requested)
     assert release["tag_name"] == "v1.8.0"
     assert release["version"] == "1.8.0"
-    assert release["html_url"] == "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0"
-    assert release["asset_url"] == "https://github.com/ariftahab/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
-    assert release["zipball_url"] == "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.8.0.zip"
+    base = updater.GITHUB_REPO_URL
+    assert release["html_url"] == f"{base}/releases/tag/v1.8.0"
+    assert release["asset_url"] == f"{base}/releases/download/v1.8.0/PathOfAll2-update.zip"
+    assert release["signature_url"] == f"{base}/releases/download/v1.8.0/PathOfAll2-update.zip.sig"
+    assert release["zipball_url"] == ""
 
 
 @pytest.mark.anyio
@@ -567,7 +573,7 @@ async def test_fetch_latest_release_handles_no_releases_and_405_fallback(monkeyp
             return False
 
         async def head(self, _url, **_kw):
-            return FakeResp(302, location="https://github.com/ariftahab/path-of-assistant/releases")
+            return FakeResp(302, location=f"{updater.GITHUB_REPO_URL}/releases")
 
     monkeypatch.setattr(updater.httpx, "AsyncClient", NoReleasesClient)
     release, err = await updater._fetch_latest_release("1.7.6")
@@ -587,7 +593,7 @@ async def test_fetch_latest_release_handles_no_releases_and_405_fallback(monkeyp
             return FakeResp(405)
 
         async def get(self, _url, **_kw):
-            return FakeResp(302, location="/ariftahab/path-of-assistant/releases/tag/v1.9.0")
+            return FakeResp(302, location=f"/{updater.GITHUB_REPO}/releases/tag/v1.9.0")
 
     monkeypatch.setattr(updater.httpx, "AsyncClient", Head405Client)
     release, err = await updater._fetch_latest_release("1.7.6")
