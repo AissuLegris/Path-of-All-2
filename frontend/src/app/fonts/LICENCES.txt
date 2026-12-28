@@ -1,0 +1,9 @@
+Polices incluses (sous-ensemble latin, fichiers variables woff2), toutes sous
+licence SIL Open Font License 1.1 (https://openfontlicense.org) :
+
+- cinzel-latin.woff2             Cinzel, (c) The Cinzel Project Authors
+- plus-jakarta-sans-latin.woff2  Plus Jakarta Sans, (c) The Plus Jakarta Sans Project Authors
+- jetbrains-mono-latin.woff2     JetBrains Mono, (c) The JetBrains Mono Project Authors
+
+Fichiers obtenus depuis Google Fonts. Elles peuvent etre utilisees, modifiees
+et redistribuees avec le logiciel ; elles ne peuvent pas etre vendues seules.
