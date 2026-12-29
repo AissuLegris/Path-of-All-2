@@ -76,6 +76,11 @@ function Find-RunningPort {
 }
 
 function Find-FreePort {
+    # LOCAL PATCH 2.0.3: the last port first, so an open window finds the server again
+    if (Test-Path $PortFile) {
+        $saved = (Get-Content -Path $PortFile -Raw -ErrorAction SilentlyContinue).Trim()
+        if ($saved -match '^\d+$' -and (Test-PortFree -CheckPort ([int]$saved))) { return [int]$saved }
+    }
     foreach ($p in ($DefaultPort..$MaxPort)) {
         if (Test-PortFree -CheckPort $p) { return $p }
     }
@@ -91,11 +96,19 @@ $RunningPort = Find-RunningPort
 # "pip" means the Python packages changed too; they can only be replaced while the server is stopped.
 $UpdateFlag = Join-Path $DataDir "update_pending.txt"
 if (Test-Path $UpdateFlag) {
-    if ($RunningPort) {
-        & (Join-Path $RootDir "stop_app.ps1") | Out-Null
-        for ($i = 0; ($i -lt 25) -and (Test-ServerReady -CheckPort $RunningPort); $i++) { Start-Sleep -Milliseconds 200 }
-        $RunningPort = $null
+    # LOCAL PATCH 2.0.3: always stop this installation's server, even one too old to say which
+    # installation it belongs to (stop_app.ps1 then recognises it by where its Python lives),
+    # and wait for its port, so the new server comes back on the same address as the open page.
+    & (Join-Path $RootDir "stop_app.ps1") | Out-Null
+    $OldPort = $RunningPort
+    if (-not $OldPort -and (Test-Path $PortFile)) {
+        $saved = (Get-Content -Path $PortFile -Raw -ErrorAction SilentlyContinue).Trim()
+        if ($saved -match '^\d+$') { $OldPort = [int]$saved }
     }
+    if ($OldPort) {
+        for ($i = 0; ($i -lt 50) -and -not (Test-PortFree -CheckPort $OldPort); $i++) { Start-Sleep -Milliseconds 200 }
+    }
+    $RunningPort = $null
     if ((Get-Content -Path $UpdateFlag -Raw).Trim() -eq "pip") {
         & $PythonExe -m pip install -r (Join-Path $BackendDir "requirements.txt") | Out-Null
         if ($LASTEXITCODE -eq 0) { Remove-Item -Path $UpdateFlag -Force }

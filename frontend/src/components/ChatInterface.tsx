@@ -69,6 +69,7 @@ import ChatItemComparison from "./ChatItemComparison";
 import ChatToolbar from "./ChatToolbar";
 import ItemPasteModal from "./ItemPasteModal";
 import SettingsModal from "./SettingsModal";
+import UpdateBanner from "./UpdateBanner"; // LOCAL PATCH 2.0.3
 import { checkForUpdates, registerAutoUpdateOnClose } from "@/lib/settings";
 import MarkdownRenderer from "./MarkdownRenderer";
 import { DRAG_MIME } from "./MobalyticsPanel";
@@ -2527,6 +2528,7 @@ export default function ChatInterface() {
         askAIDisabled={isStreaming}
       />
 
+      <UpdateBanner />
       <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       <BuildMemoryModal

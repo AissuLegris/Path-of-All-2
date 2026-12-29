@@ -3,7 +3,7 @@
 ; Construit par .github/workflows/release.yml avec /DMyAppVersion=... /DSourceDir=...
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.2"
+  #define MyAppVersion "2.0.3"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\stage\PathOfAll2"

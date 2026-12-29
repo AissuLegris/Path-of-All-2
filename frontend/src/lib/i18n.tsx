@@ -382,6 +382,13 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
       "Ouvre Path of All 2 dans sa propre fenêtre Chrome/Edge sans onglets.",
     "settings.updates_title": "Mises à jour",
     "settings.check_updates": "Vérifier les mises à jour",
+    "settings.checking": "Vérification...",
+    "settings.up_to_date": "À jour",
+    "settings.update": "Mettre à jour",
+    "settings.updating": "Mise à jour...",
+    "settings.restart": "Redémarrer",
+    "settings.restarting": "Redémarrage...",
+    "settings.check": "Vérifier",
     "settings.close": "Fermer",
   },
   es: {

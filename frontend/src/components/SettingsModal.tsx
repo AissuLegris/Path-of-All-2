@@ -34,7 +34,7 @@ import {
   setPriceCheckEnabled,
   waitForServerRestart,
 } from "@/lib/settings";
-import { UI_LANGUAGES, useI18n } from "@/lib/i18n";
+import { UI_LANGUAGES, useI18n, useTr } from "@/lib/i18n";
 
 const IDLE_UPDATE: UpdateStatus = {
   state: "idle",
@@ -51,6 +51,7 @@ interface SettingsModalProps {
 
 export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const { lang, setLang, t } = useI18n();
+  const tr = useTr(); // LOCAL PATCH 2.0.3
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -525,13 +526,16 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 rounded border border-[#7a5a1e]/70 bg-[#1c1508] px-1.5 py-0.5 text-[11px] font-medium text-[#e9cf94] transition hover:border-[#dfba78]"
                 >
-                  v{updateStatus.latest} available
+                  {tr(`v${updateStatus.latest} available`, `v${updateStatus.latest} disponible`)}
                   <ExternalLink className="h-2.5 w-2.5" />
                 </a>
               )}
               {updateStatus.state === "restart_pending" && (
                 <span className="text-[#e9cf94]">
-                  {updateStatus.latest ? `v${updateStatus.latest} installed, ` : ""}restart to finish
+                  {tr(
+                    `${updateStatus.latest ? `v${updateStatus.latest} installed, ` : ""}restart to finish`,
+                    `${updateStatus.latest ? `v${updateStatus.latest} installée, ` : ""}redémarre pour terminer`
+                  )}
                 </span>
               )}
               {updateStatus.state === "error" && updateStatus.message && (

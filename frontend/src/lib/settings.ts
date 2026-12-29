@@ -52,7 +52,7 @@ export async function getAppSettings(): Promise<AppSettings> {
   return res.json();
 }
 
-export const GITHUB_REPO_URL = "https://github.com/ariftahab/path-of-assistant";
+export const GITHUB_REPO_URL = "https://github.com/AissuLegris/Path-of-All-2"; // LOCAL PATCH: Path of All 2
 
 export interface UpdateStatus {
   state: "idle" | "checking" | "up_to_date" | "update_available" | "restart_pending" | "error";

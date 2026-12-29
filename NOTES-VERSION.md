@@ -1,4 +1,13 @@
-## Path of All 2 — v2.0.2
+## Path of All 2 — v2.0.3
+
+- **Les nouvelles versions s'annoncent à l'accueil** : un message en haut de l'appli, avec « Mettre à jour maintenant » (vérification de la signature, installation, redémarrage), « Voir les nouveautés » et « Plus tard ». La croix le masque jusqu'à la version suivante.
+- Mise à jour plus fiable : l'ancien serveur est toujours arrêté et le nouveau revient à la même adresse, la fenêtre se recharge toute seule.
+- Bouton GitHub et lien des nouveautés : ils mènent à Path of All 2 (et plus au projet d'origine).
+- Paramètres > Mises à jour en français.
+
+---
+
+## v2.0.2
 
 **Corrections**
 - **« Failed to fetch » partout dans l'appli** : fermer l'overlay arrêtait le serveur que l'appli utilisait aussi. Le serveur reste maintenant actif ; pour libérer la mémoire, utilise « Arrêter Path of All 2 » dans le menu Démarrer.
