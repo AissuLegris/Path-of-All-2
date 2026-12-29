@@ -1,4 +1,15 @@
-## Path of All 2 — v2.0.4
+## Path of All 2 — v2.0.5
+
+- **« Importer » ouvre un sélecteur de build** :
+  - la liste de tes builds enregistrés dans Path of Building 2, du plus récent au plus ancien ; un clic charge celui que tu veux ;
+  - « Choisir un fichier .xml… » pour un build rangé ailleurs ;
+  - une case pour coller un code PoB2, un lien pobb.in ou un guide Mobalytics (coller un lien dans la barre du haut marche toujours).
+- **« Ouvrir Path of Building 2 »** dans ce sélecteur : il lance le PoB2 fourni avec l'appli (ou le tien). Mets ton build à jour, Ctrl+S, et il apparaît dans la liste, qui se rafraîchit toute seule.
+- Textes de la barre d'import en français.
+
+---
+
+## v2.0.4
 
 - **« Incorrect padding » en cliquant sur Importer** : avec un build chargé par Synchro PoB2, la barre affiche `pob2-local://<nom du build>`. Importer relit maintenant ce build enregistré au lieu d'échouer.
 - Un texte qui n'est pas un code PoB2 donne un message clair : quoi coller (code d'export, lien pobb.in, guide Mobalytics) ou utiliser Synchro PoB2.

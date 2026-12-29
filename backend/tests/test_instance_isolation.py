@@ -42,3 +42,21 @@ def test_bundled_pob2_gets_installed_mode_and_its_real_program_name(tmp_path):
 def test_prepare_bundled_pob2_ignores_a_folder_that_is_not_pob2(tmp_path):
     prepare_bundled_pob2(tmp_path)
     assert not (tmp_path / "installed.cfg").exists()
+
+
+def test_find_pob2_program_prefers_the_bundled_copy(tmp_path, monkeypatch):
+    import app.pob_engine as pe
+
+    bundled = tmp_path / "pob2"
+    bundled.mkdir()
+    (bundled / "Path of Building-PoE2.exe").write_bytes(b"MZ")
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "Path of Building-PoE2.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(pe, "BUNDLED_POB2_DIR", bundled)
+    monkeypatch.setattr(pe, "find_pob2_install", lambda: own)
+    assert pe.find_pob2_program() == bundled / "Path of Building-PoE2.exe"
+    (bundled / "Path of Building-PoE2.exe").unlink()
+    assert pe.find_pob2_program() == own / "Path of Building-PoE2.exe"
+    (own / "Path of Building-PoE2.exe").unlink()
+    assert pe.find_pob2_program() is None

@@ -1199,3 +1199,13 @@ export async function getCraftPool(src: CraftSource): Promise<CraftPool> {
 export async function getCraftPlan(src: CraftSource, wanted: { key: string; min_tier: number }[]): Promise<CraftPlan> {
   return postItemCheck("/api/craft/plan", { ...src, wanted });
 }
+
+// LOCAL PATCH 2.0.5: open Path of Building 2 (the one bundled by the Setup.exe first)
+export async function openPoB2(): Promise<{ status: string; path: string }> {
+  const res = await fetch(`${API_BASE}/api/pob/open`, { method: "POST" });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `Error (${res.status})` }));
+    throw new Error(err.detail || `Could not open Path of Building 2 (${res.status})`);
+  }
+  return res.json();
+}

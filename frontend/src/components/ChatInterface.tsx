@@ -70,6 +70,7 @@ import ChatToolbar from "./ChatToolbar";
 import ItemPasteModal from "./ItemPasteModal";
 import SettingsModal from "./SettingsModal";
 import UpdateBanner from "./UpdateBanner"; // LOCAL PATCH 2.0.3
+import BuildPickerModal from "./BuildPickerModal"; // LOCAL PATCH 2.0.5
 import { checkForUpdates, registerAutoUpdateOnClose } from "@/lib/settings";
 import MarkdownRenderer from "./MarkdownRenderer";
 import { DRAG_MIME } from "./MobalyticsPanel";
@@ -330,6 +331,7 @@ export default function ChatInterface() {
   // Main Visual Build Workspace State (collapsible in hybrid-workspace: chat-first by default!)
   const [buildStageOpen, setBuildStageOpen] = useState(false);
   const [mobaUrl, setMobaUrl] = useState("");
+  const [buildPickerOpen, setBuildPickerOpen] = useState(false); // LOCAL PATCH 2.0.5
   const [mobaLoading, setMobaLoading] = useState(false);
   const [mobaError, setMobaError] = useState<string | null>(null);
   const [overlayLaunching, setOverlayLaunching] = useState(false);
@@ -727,8 +729,9 @@ export default function ChatInterface() {
     }
   };
 
-  const handleSyncLocalPoB = async () => {
-    if (mobaLoading) return;
+  // LOCAL PATCH 2.0.5: a build chosen in the picker (filePath), else the last one saved in PoB2
+  const handleSyncLocalPoB = async (filePath?: string): Promise<boolean> => {
+    if (mobaLoading) return false;
     const localChanges = loadedBuild?.local_changes?.length ?? 0;
     if (
       localChanges > 0 &&
@@ -736,12 +739,12 @@ export default function ChatInterface() {
         `This loads the build last saved in PoB2. If it is this character, it replaces ${localChanges} local change${localChanges === 1 ? "" : "s"} (items marked as equipped here). Another character opens in its own chat. Continue?`
       )
     ) {
-      return;
+      return false;
     }
     setMobaLoading(true);
     setMobaError(null);
     try {
-      const parsed = await syncLocalPoB2Build(activeSessionId);
+      const parsed = await syncLocalPoB2Build(activeSessionId, filePath ?? null);
       setLoadedBuild(parsed);
       setBuildStageOpen(true);
       setActiveVariantIdx(0);
@@ -760,8 +763,10 @@ export default function ChatInterface() {
         );
         setSessions((prev) => [s, ...prev.filter((item) => item.id !== s.id)]);
       }
+      return true;
     } catch (err) {
       setMobaError(err instanceof Error ? err.message : "Could not refresh local PoB2 file.");
+      return false;
     } finally {
       setMobaLoading(false);
     }
@@ -769,6 +774,12 @@ export default function ChatInterface() {
 
   const handleLoadMobalytics = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    // LOCAL PATCH 2.0.5: nothing typed (or the address of a synced build) = choose a build
+    const clean = mobaUrl.trim();
+    if (!clean || clean.toLowerCase().startsWith("pob2-local://")) {
+      setBuildPickerOpen(true);
+      return;
+    }
     await importBuild(mobaUrl);
   };
 
@@ -1400,13 +1411,13 @@ export default function ChatInterface() {
                   <input
                     value={mobaUrl}
                     onChange={(e) => setMobaUrl(e.target.value)}
-                    placeholder="Paste Mobalytics URL, pobb.in link, or PoB2 share code..."
+                    placeholder={tr("Paste a Mobalytics URL, pobb.in link or PoB2 code, or click Import to choose a build", "Colle un lien Mobalytics, pobb.in ou un code PoB2, ou clique sur Importer pour choisir un build")}
                     className="w-full rounded border border-[#3a1e20] bg-[#0e0809] py-1.5 pl-8 pr-3 text-xs text-[#f3e9dc] placeholder:text-[#6e5a57] focus:border-[#9a2c2c] focus:outline-none"
                   />
                 </div>
                 <button
                   type="submit"
-                  disabled={mobaLoading || !mobaUrl.trim()}
+                  disabled={mobaLoading}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded bg-gradient-to-r from-[#8f2626] to-[#b53535] px-3 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-40"
                 >
                   {mobaLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("nav.import_build")}
@@ -1414,10 +1425,10 @@ export default function ChatInterface() {
               </form>
 
               <button
-                onClick={handleSyncLocalPoB}
+                onClick={() => void handleSyncLocalPoB()}
                 disabled={mobaLoading}
                 className="inline-flex items-center gap-1.5 rounded border border-[#4a2225] bg-[#190e10] px-2.5 py-1.5 text-xs font-medium text-[#f3dca4] transition hover:border-[#dfba78] disabled:opacity-50"
-                title="Reload your latest local Path of Building 2 XML save (Ctrl+S)"
+                title={tr("Reload the build last saved in Path of Building 2 (Ctrl+S)", "Recharger le dernier build enregistré dans Path of Building 2 (Ctrl+S)")}
               >
                 <RefreshCw className={`h-3.5 w-3.5 text-[#dfba78] ${mobaLoading ? "animate-spin" : ""}`} />
                 <span className="hidden [@container(min-width:700px)]:inline">{t("nav.sync_pob")}</span>
@@ -1897,13 +1908,13 @@ export default function ChatInterface() {
                   <input
                     value={mobaUrl}
                     onChange={(e) => setMobaUrl(e.target.value)}
-                    placeholder="Mobalytics URL, pobb.in, or PoB2 code..."
+                    placeholder={tr("Mobalytics, pobb.in, PoB2 code… or Import", "Mobalytics, pobb.in, code PoB2… ou Importer")}
                     className="w-full rounded border border-[#3a1e20] bg-[#0e0809] py-1.5 pl-8 pr-2.5 text-xs text-[#f3e9dc] placeholder:text-[#6e5a57] focus:border-[#9a2c2c] focus:outline-none"
                   />
                 </div>
                 <button
                   type="submit"
-                  disabled={mobaLoading || !mobaUrl.trim()}
+                  disabled={mobaLoading}
                   className="inline-flex shrink-0 items-center gap-1 rounded bg-gradient-to-r from-[#8f2626] to-[#b53535] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-40"
                 >
                   {mobaLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Import"}
@@ -1915,10 +1926,10 @@ export default function ChatInterface() {
               {!buildStageOpen && (
                 <>
                   <button
-                    onClick={handleSyncLocalPoB}
+                    onClick={() => void handleSyncLocalPoB()}
                     disabled={mobaLoading}
                     className="inline-flex items-center gap-1 rounded border border-[#4a2225] bg-[#190e10] px-2.5 py-1 text-xs font-medium text-[#f3dca4] transition hover:border-[#dfba78] disabled:opacity-50"
-                    title="Reload your latest local Path of Building 2 XML save (Ctrl+S)"
+                    title={tr("Reload the build last saved in Path of Building 2 (Ctrl+S)", "Recharger le dernier build enregistré dans Path of Building 2 (Ctrl+S)")}
                   >
                     <RefreshCw className={`h-3.5 w-3.5 text-[#dfba78] ${mobaLoading ? "animate-spin" : ""}`} />
                     <span className="hidden sm:inline">Refresh PoB2</span>
@@ -2032,7 +2043,7 @@ export default function ChatInterface() {
                   {!loadedBuild && (
                     <button
                       type="button"
-                      onClick={handleSyncLocalPoB}
+                      onClick={() => void handleSyncLocalPoB()}
                       disabled={mobaLoading}
                       className="inline-flex items-center gap-2 rounded-md border border-[#7a5828] bg-[#21140b] px-4 py-2 text-xs font-semibold text-[#f3dca4] transition hover:border-[#dfba78] hover:bg-[#2a1a0e] disabled:opacity-50"
                     >
@@ -2529,6 +2540,13 @@ export default function ChatInterface() {
       />
 
       <UpdateBanner />
+      <BuildPickerModal
+        isOpen={buildPickerOpen}
+        busy={mobaLoading}
+        onClose={() => setBuildPickerOpen(false)}
+        onPickLocal={(path) => handleSyncLocalPoB(path)}
+        onImportText={(text) => importBuild(text)}
+      />
       <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       <BuildMemoryModal

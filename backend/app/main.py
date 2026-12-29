@@ -116,7 +116,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="PoE 2 Live Build & Wiki Assistant API",
-    version="2.0.4",  # LOCAL PATCH: Path of All 2 (fork of Path of Assistant 1.8.8)
+    version="2.0.5",  # LOCAL PATCH: Path of All 2 (fork of Path of Assistant 1.8.8)
     lifespan=lifespan,
 )
 
@@ -178,7 +178,8 @@ class ParseMobalyticsRequest(BaseModel):
 
 
 class ImportPoBRequest(BaseModel):
-    code_or_url: str = Field(..., min_length=10, max_length=150000)
+    # LOCAL PATCH 2.0.5: up to 8 MB, a whole PoB2 .xml file chosen in the build picker
+    code_or_url: str = Field(..., min_length=10, max_length=8_000_000)
     session_id: str | None = None
 
 
@@ -804,6 +805,34 @@ def _synced_title(title: str, old_env_title: str, env_title: str) -> str:
     if not match or _BUILD_LEVEL.sub("", match[1]) != _BUILD_LEVEL.sub("", old_env_title):
         return title
     return f"{env_title} — {match[2]}"
+
+
+@app.post("/api/pob/open")
+async def open_pob2_endpoint():
+    """LOCAL PATCH 2.0.5: open Path of Building 2 (bundled one first) to update a build."""
+    from app.pob_engine import find_pob2_program
+
+    if sys.platform != "win32":
+        raise HTTPException(status_code=501, detail="Ouvre Path of Building 2 toi-même sur ce système.")
+    exe = find_pob2_program()
+    if exe is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Path of Building 2 est introuvable. Réinstalle Path of All 2 (il le contient) ou installe PoB2.",
+        )
+    try:
+        subprocess.Popen(  # noqa: S603 - fixed program found by find_pob2_program, no arguments
+            [str(exe)],
+            cwd=str(exe.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Impossible d'ouvrir Path of Building 2 : {exc}") from exc
+    return {"status": "opened", "path": str(exe)}
 
 
 @app.post("/api/pob/sync-local")

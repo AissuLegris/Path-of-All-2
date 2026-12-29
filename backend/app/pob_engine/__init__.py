@@ -113,6 +113,25 @@ def prepare_bundled_pob2(pob2_dir: Path | None = None) -> None:
         logger.warning("Could not prepare the bundled Path of Building 2 in %s", pob2_dir, exc_info=True)
 
 
+def find_pob2_program() -> Path | None:
+    """LOCAL PATCH 2.0.5: the Path of Building 2 program to open from the app.
+
+    The PoB2 bundled by the Setup.exe first, then the player's own install. Only these fixed
+    file names are ever started: nothing the user, a page or the AI types can choose a program.
+    """
+    names = (_POB2_EXE, _POB2_EXE_IN_REPO, "Path of Building.exe")
+    folders = [BUNDLED_POB2_DIR]
+    other = find_pob2_install()
+    if other is not None and other != BUNDLED_POB2_DIR:
+        folders.append(other)
+    for folder in folders:
+        for name in names:
+            exe = folder / name
+            if exe.is_file():
+                return exe
+    return None
+
+
 def find_pob2_install() -> Path | None:
     """Locate a Path of Building 2 install (Windows PoB2, Linux Rusty PoB / Flatpak / Wine, or custom)."""
     candidates: list[Path] = []
