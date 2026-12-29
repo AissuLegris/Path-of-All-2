@@ -307,7 +307,8 @@ class PobEngine:
 
     def paused_for_s(self) -> float:
         """Seconds left of the pause after repeated failures (0 when the engine is not paused)."""
-        return max(0.0, self._disabled_until - time.monotonic())
+        # LOCAL PATCH 2.0.2: clamped, a coarse Windows clock gave 600.0000000000002 s of a 600 s pause
+        return min(float(FAILURE_BACKOFF_S), max(0.0, self._disabled_until - time.monotonic()))
 
     def unavailable_reason(self) -> dict[str, Any] | None:
         """Why ``available()`` is False: ``pob2_not_installed``, ``luajit_not_installed``, or ``engine_paused``."""
