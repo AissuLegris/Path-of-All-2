@@ -108,7 +108,7 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       can_restart: true,
       warnings: [],
       release_url: updateStatus.release_url,
-      message: "Restarting Path of Assistant… This window will reload automatically.",
+      message: "Restarting Path of All 2… This window will reload automatically.",
     });
     try {
       const { target_version } = await restartApp();
@@ -117,7 +117,7 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         window.location.reload();
         return;
       }
-      throw new Error("Restart timed out. Close this window and open Path of Assistant again.");
+      throw new Error("Restart timed out. Close this window and open Path of All 2 again.");
     } catch (err) {
       setRestarting(false);
       setUpdateResult({
@@ -129,7 +129,7 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         can_restart: updateStatus.can_restart,
         warnings: [],
         release_url: updateStatus.release_url,
-        message: err instanceof Error ? err.message : "Could not restart Path of Assistant.",
+        message: err instanceof Error ? err.message : "Could not restart Path of All 2.",
       });
     }
   };
@@ -504,7 +504,7 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
               <span className="text-[#9c8985]">
-                Path of Assistant{currentVersion ? ` v${currentVersion}` : ""}
+                Path of All 2{currentVersion ? ` v${currentVersion}` : ""}
               </span>
               {updateStatus.state === "checking" && (
                 <span className="inline-flex items-center gap-1 text-[#8a7672]">

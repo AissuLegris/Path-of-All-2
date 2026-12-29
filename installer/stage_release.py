@@ -72,6 +72,14 @@ def copy_pob2(src: Path, dest: Path) -> None:
     for name in ("manifest.xml", "LICENSE.md", "changelog.txt", "help.txt"):
         if (src / name).is_file():
             shutil.copy2(src / name, dest / name)
+    # Like the official PoB2 installer: installed mode (builds saved in Documents, not in this
+    # folder) and the program under its real name (the source tree spells the spaces {space})
+    (dest / "installed.cfg").write_text("", encoding="utf-8")
+    repo_exe = dest / "Path{space}of{space}Building-PoE2.exe"
+    if repo_exe.is_file():
+        repo_exe.rename(dest / "Path of Building-PoE2.exe")
+    if not (dest / "Path of Building-PoE2.exe").is_file():
+        raise SystemExit("Path of Building-PoE2.exe is missing from the PoB2 runtime.")
 
 
 def main() -> int:

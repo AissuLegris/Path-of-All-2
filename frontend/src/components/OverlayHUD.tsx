@@ -1550,7 +1550,7 @@ export default function OverlayHUD() {
         <div className="pywebview-drag-region flex min-w-0 flex-1 cursor-grab items-center gap-2 active:cursor-grabbing">
           <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#7d6862]" />
           <span className="truncate font-serif text-xs font-semibold tracking-wide text-[#dfba78]">
-            {tr("Path of Assistant Overlay", "Overlay Path of Assistant")}
+            {tr("Path of All 2 Overlay", "Overlay Path of All 2")}
           </span>
           {clientLog?.zone && (
             <span className="flex min-w-0 items-center gap-1 truncate rounded border border-[#321e20] bg-[#190e10] px-1.5 py-0.5 text-[10.5px] text-[#d6c9bf]">

@@ -7,6 +7,7 @@ $BackendDir = Join-Path $RootDir "backend"
 $DataDir = Join-Path $BackendDir "data"
 $PortFile = Join-Path $DataDir "server_port.txt"
 $PythonExe = Join-Path $BackendDir ".venv\Scripts\python.exe"
+$RootId = [IO.Path]::GetFullPath($RootDir).ToLower().TrimEnd('\', '/')
 
 # Refresh PATH from the registry so tools installed by winget (e.g. agy) are found
 # immediately without signing out of Windows.
@@ -37,7 +38,10 @@ function Test-ServerReady {
         $r = Invoke-WebRequest -Uri "http://127.0.0.1:$CheckPort/api/health" -UseBasicParsing -TimeoutSec 2
         if ($r.StatusCode -ne 200) { return $false }
         $json = $r.Content | ConvertFrom-Json
-        return ($json.status -eq "ok")
+        # LOCAL PATCH 2.0.2: only a server of THIS installation counts (not the dev copy or a
+        # second install that happens to use the same ports)
+        if ($json.status -ne "ok" -or -not $json.app_root) { return $false }
+        return ("$($json.app_root)".ToLower().TrimEnd('\', '/') -eq $RootId)
     } catch {
         return $false
     }
@@ -107,10 +111,13 @@ if ($RunningPort) {
     if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
     Set-Content -Path $PortFile -Value "$Port" -NoNewline
 
+    # LOCAL PATCH 2.0.2: the server's messages go to backend\data\server.log (overwritten at each start)
     Start-Process -FilePath $PythonExe `
         -ArgumentList "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "$Port" `
         -WorkingDirectory $BackendDir `
-        -WindowStyle Hidden
+        -WindowStyle Hidden `
+        -RedirectStandardError (Join-Path $DataDir "server.log") `
+        -RedirectStandardOutput (Join-Path $DataDir "server-out.log")
 
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 400

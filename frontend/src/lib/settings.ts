@@ -100,7 +100,7 @@ export async function runAppUpdate(): Promise<UpdateResult> {
 
 export async function restartApp(): Promise<{ restarting: boolean; target_version: string | null }> {
   const res = await fetch(`${API_BASE}/api/update/restart`, { method: "POST" });
-  if (!res.ok) throw new Error(await readError(res, "Could not restart Path of Assistant."));
+  if (!res.ok) throw new Error(await readError(res, "Could not restart Path of All 2."));
   return res.json();
 }
 

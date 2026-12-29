@@ -77,7 +77,7 @@ import BestNodesPanel from "./BestNodesPanel";
 import CraftPanel from "./CraftPanel";
 import SkillsGrid from "./SkillsGrid";
 import { resourceWarnings } from "@/lib/resourceWarnings";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, useTr } from "@/lib/i18n";
 
 interface UIMessage {
   id: string;
@@ -313,6 +313,7 @@ const MAX_IMAGE_DATA_URL_CHARS = 12_000_000;
 
 export default function ChatInterface() {
   const { t } = useI18n();
+  const tr = useTr();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   // LOCAL PATCH: best passive points - the path shown in green on the tree
@@ -1384,11 +1385,11 @@ export default function ChatInterface() {
               <div className="flex shrink-0 items-center gap-2">
                 <img
                   src="/logo.png"
-                  alt="Path of Assistant"
+                  alt="Path of All 2"
                   className="h-7 w-7 shrink-0 rounded-sm border border-[#7a5828]/80 object-cover"
                 />
                 <span className="hidden whitespace-nowrap font-display text-sm font-semibold tracking-wide text-[#f3e9dc] [@container(min-width:860px)]:inline">
-                  Path of Assistant
+                  Path of All 2
                 </span>
               </div>
 
@@ -1452,7 +1453,7 @@ export default function ChatInterface() {
                   updateBadge === "update"
                     ? "New version available — open Settings to update"
                     : updateBadge === "restart"
-                    ? "Restart Path of Assistant to finish updating"
+                    ? "Restart Path of All 2 to finish updating"
                     : "Settings (CLI, updates, price check, overlay)"
                 }
                 aria-label="Settings"
@@ -1870,13 +1871,13 @@ export default function ChatInterface() {
                   </button>
                   <img
                     src="/logo.png"
-                    alt="Path of Assistant"
+                    alt="Path of All 2"
                     className="h-7 w-7 rounded-sm border border-[#7a5828]/80 object-cover"
                   />
                 </>
               )}
               <span className="font-display text-sm font-semibold tracking-wide text-[#f3e9dc]">
-                {buildStageOpen ? "Assistant" : "Path of Assistant"}
+                {buildStageOpen ? "Assistant" : "Path of All 2"}
               </span>
               <span className="truncate rounded border border-[#2c1719] bg-[#140b0c] px-2 py-0.5 text-[11px] text-[#9c8985]">
                 {activeEnvTitle}
@@ -1961,7 +1962,7 @@ export default function ChatInterface() {
                       updateBadge === "update"
                         ? "New version available — open Settings to update"
                         : updateBadge === "restart"
-                        ? "Restart Path of Assistant to finish updating"
+                        ? "Restart Path of All 2 to finish updating"
                         : "Settings (CLI, updates, price check, overlay)"
                     }
                     aria-label="Settings"
@@ -2015,11 +2016,11 @@ export default function ChatInterface() {
               <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
                 <img
                   src="/logo.png"
-                  alt="Path of Assistant"
+                  alt="Path of All 2"
                   className="mb-4 h-14 w-14 rounded-md border border-[#7a5828]/80 object-cover shadow-[0_0_30px_rgba(223,186,120,0.2)]"
                 />
                 <h2 className="font-display text-2xl font-semibold tracking-wide text-[#f6ead9]">
-                  Path of Assistant
+                  Path of All 2
                 </h2>
                 <p className="mt-2.5 max-w-md text-sm leading-relaxed text-[#a89892]">
                   Ask in any language about builds, gear upgrades, skills, or passive routing — or
@@ -2195,7 +2196,30 @@ export default function ChatInterface() {
                         </div>
                       ) : null}
 
-                      {msg.error && (
+                      {/* LOCAL PATCH 2.0.2: no AI chosen yet is not a failure - say what to do */}
+                      {msg.error && /chat IA est désactivé|AI chat is (off|disabled)/i.test(msg.error) && (
+                        <div className="mt-2.5 flex flex-wrap items-start justify-between gap-2 rounded-md border border-[#b8862f]/60 bg-[#1d150b] px-3.5 py-3 text-xs text-[#f3e9dc]">
+                          <div className="space-y-1">
+                            <div className="font-semibold text-[#f0c665]">
+                              {tr("The AI chat is not set up yet", "Le chat IA n'est pas encore activé")}
+                            </div>
+                            <p className="text-[11.5px] leading-relaxed text-[#d6c9bf]">
+                              {tr(
+                                "Create a free Gemini key (aistudio.google.com/apikey), paste it in Settings, then pick Gemini. The rest of the app works without it.",
+                                "Crée une clé Gemini gratuite (aistudio.google.com/apikey), colle-la dans les Paramètres, puis choisis Gemini. Le reste de l'appli marche sans."
+                              )}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setSettingsOpen(true)}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded bg-gradient-to-r from-[#8a6420] to-[#b8862f] px-3 py-1.5 text-[11.5px] font-semibold text-white transition hover:brightness-110"
+                          >
+                            {tr("Open Settings", "Ouvrir les Paramètres")}
+                          </button>
+                        </div>
+                      )}
+                      {msg.error && !/chat IA est désactivé|AI chat is (off|disabled)/i.test(msg.error) && (
                         <div className="mt-2.5 space-y-2 rounded-md border border-[#8f2929]/70 bg-[#220c0e] px-3.5 py-3 text-xs text-[#f3d4d4]">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="space-y-1">

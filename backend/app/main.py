@@ -7,6 +7,7 @@ import hashlib
 import functools
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -75,6 +76,8 @@ from app.updater import (
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+# LOCAL PATCH 2.0.2: identity of this installation (see /api/health and stop_app.ps1)
+APP_ROOT_ID = os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))).rstrip("\\/")
 settings = get_settings()
 
 
@@ -92,6 +95,10 @@ async def _client_log_poll_loop() -> None:
 async def lifespan(_app: FastAPI):
     apply_saved_cli_choices()
     clear_restart_flag()
+    # LOCAL PATCH 2.0.2: bundled PoB2 saves its builds where the app looks (Documents)
+    from app.pob_engine import prepare_bundled_pob2
+
+    prepare_bundled_pob2()
     overlay_hub.poll_client_log()
     poll_task = asyncio.create_task(_client_log_poll_loop())
     try:
@@ -109,7 +116,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="PoE 2 Live Build & Wiki Assistant API",
-    version="2.0.1",  # LOCAL PATCH: Path of All 2 (fork of Path of Assistant 1.8.8)
+    version="2.0.2",  # LOCAL PATCH: Path of All 2 (fork of Path of Assistant 1.8.8)
     lifespan=lifespan,
 )
 
@@ -277,6 +284,9 @@ async def health():
     return {
         "status": "ok",
         "version": app.version,
+        # LOCAL PATCH 2.0.2: which installation this server belongs to, so the launchers of
+        # another copy (dev folder, second install) never reuse or stop it.
+        "app_root": APP_ROOT_ID,
         "backend_engine": f"{settings.cli_provider}-cli",
         "cli_provider": settings.cli_provider,
         "cli_bin": active_bin,

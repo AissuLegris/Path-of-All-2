@@ -307,7 +307,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "settings.window_title": "Startfenster",
     "settings.window_label": "In eigenem App-Fenster öffnen",
     "settings.window_desc":
-      "Öffnet Path of Assistant in einem eigenen Chrome/Edge-Fenster ohne Browser-Tabs.",
+      "Öffnet Path of All 2 in einem eigenen Chrome/Edge-Fenster ohne Browser-Tabs.",
     "settings.updates_title": "Updates",
     "settings.check_updates": "Nach Updates suchen",
     "settings.close": "Schließen",
@@ -379,7 +379,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "settings.window_title": "Fenêtre de lancement",
     "settings.window_label": "Ouvrir dans une fenêtre d'application dédiée",
     "settings.window_desc":
-      "Ouvre Path of Assistant dans sa propre fenêtre Chrome/Edge sans onglets.",
+      "Ouvre Path of All 2 dans sa propre fenêtre Chrome/Edge sans onglets.",
     "settings.updates_title": "Mises à jour",
     "settings.check_updates": "Vérifier les mises à jour",
     "settings.close": "Fermer",
@@ -451,7 +451,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "settings.window_title": "Ventana de inicio",
     "settings.window_label": "Abrir en ventana de aplicación independiente",
     "settings.window_desc":
-      "Abre Path of Assistant en su propia ventana de Chrome/Edge sin pestañas.",
+      "Abre Path of All 2 en su propia ventana de Chrome/Edge sin pestañas.",
     "settings.updates_title": "Actualizaciones",
     "settings.check_updates": "Buscar actualizaciones",
     "settings.close": "Cerrar",
@@ -523,7 +523,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "settings.window_title": "Janela de inicialização",
     "settings.window_label": "Abrir em janela de aplicativo dedicada",
     "settings.window_desc":
-      "Abre o Path of Assistant em sua própria janela Chrome/Edge sem abas.",
+      "Abre o Path of All 2 em sua própria janela Chrome/Edge sem abas.",
     "settings.updates_title": "Atualizações",
     "settings.check_updates": "Verificar atualizações",
     "settings.close": "Fechar",
@@ -595,7 +595,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "settings.window_title": "Окно запуска",
     "settings.window_label": "Открывать в отдельном окне приложения",
     "settings.window_desc":
-      "Открывает Path of Assistant в отдельном окне Chrome/Edge без вкладок браузера.",
+      "Открывает Path of All 2 в отдельном окне Chrome/Edge без вкладок браузера.",
     "settings.updates_title": "Обновления",
     "settings.check_updates": "Проверить обновления",
     "settings.close": "Закрыть",
@@ -739,7 +739,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "settings.window_title": "啟動視窗",
     "settings.window_label": "以獨立應用程式視窗開啟",
     "settings.window_desc":
-      "在無瀏覽器分頁的獨立 Chrome/Edge 視窗中開啟 Path of Assistant。",
+      "在無瀏覽器分頁的獨立 Chrome/Edge 視窗中開啟 Path of All 2。",
     "settings.updates_title": "更新",
     "settings.check_updates": "檢查更新",
     "settings.close": "關閉",

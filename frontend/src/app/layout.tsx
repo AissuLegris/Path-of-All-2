@@ -28,7 +28,7 @@ const jetbrainsMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Path of Assistant — PoE 2 Build & Mechanics Workspace",
+  title: "Path of All 2 — builds, objets et arbre de PoE 2",
   description:
     "Local-first Path of Exile 2 build workspace with PoB2 & Mobalytics import, interactive passive tree, deterministic item DPS parser, and live wiki grounding.",
 };

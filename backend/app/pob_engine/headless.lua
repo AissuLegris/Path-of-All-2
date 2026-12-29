@@ -599,7 +599,9 @@ function poa_best_nodes(argText)
 	for nodeId, node in pairs(build.spec.nodes) do
 		if not node.alloc and node.path and node.pathDist and node.pathDist >= 1 and node.pathDist <= maxDist
 			and (node.modKey or "") ~= "" and not node.ascendancyName and not granted[nodeId]
-			and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
+			and node.type ~= "ClassStart" and node.type ~= "AscendClassStart"
+			-- LOCAL PATCH 2.0.2: campaign rewards (Sisters of Garukhan...) are not bought with points
+			and not node.isQuestReward and not node.isFreeAllocate then
 			if os.clock() - started > budget then truncated = true break end
 			local key = nodeCacheKey(env, node)
 			if cache[key] == nil then

@@ -3,7 +3,7 @@
 ; Construit par .github/workflows/release.yml avec /DMyAppVersion=... /DSourceDir=...
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.1"
+  #define MyAppVersion "2.0.2"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\stage\PathOfAll2"
@@ -49,6 +49,8 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 Name: "{autoprograms}\Path of All 2\Path of All 2 (overlay en jeu)"; Filename: "wscript.exe"; Parameters: """{app}\launch_overlay.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\poe2-oracle.ico"
 Name: "{autoprograms}\Path of All 2\Path of All 2 (appli : builds, arbre, craft)"; Filename: "wscript.exe"; Parameters: """{app}\launch_app.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\poe2-oracle.ico"
+Name: "{autoprograms}\Path of All 2\Path of Building 2 (fourni)"; Filename: "{app}\pob2\Path of Building-PoE2.exe"; WorkingDir: "{app}\pob2"
+Name: "{autoprograms}\Path of All 2\Arrêter Path of All 2 (libère la mémoire)"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\stop_app.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\poe2-oracle.ico"
 Name: "{autoprograms}\Path of All 2\Désinstaller Path of All 2"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Path of All 2 (overlay)"; Filename: "wscript.exe"; Parameters: """{app}\launch_overlay.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\poe2-oracle.ico"; Tasks: desktopicon
 Name: "{autodesktop}\Path of All 2 (appli)"; Filename: "wscript.exe"; Parameters: """{app}\launch_app.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\poe2-oracle.ico"; Tasks: desktopicon

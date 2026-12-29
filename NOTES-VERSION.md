@@ -1,4 +1,17 @@
-## Path of All 2 — v2.0.1
+## Path of All 2 — v2.0.2
+
+**Corrections**
+- **« Failed to fetch » partout dans l'appli** : fermer l'overlay arrêtait le serveur que l'appli utilisait aussi. Le serveur reste maintenant actif ; pour libérer la mémoire, utilise « Arrêter Path of All 2 » dans le menu Démarrer.
+- **Deux copies de l'appli** (une installée, une autre ailleurs) ne se mélangent plus : chacune utilise son propre serveur.
+- **Le PoB2 fourni enregistre tes builds dans Documents**, comme le PoB2 officiel : l'appli les trouve avec **Synchro PoB2**. Il a aussi son raccourci dans le menu Démarrer (nouvelles installations).
+- **Meilleurs nœuds** : les bonus de campagne (« Sisters of Garukhan », « Head of the Winter Wolf »…) ne sont plus proposés, ils ne coûtent pas de point.
+- **Chat sans clé Gemini** : un message clair avec un bouton vers les Paramètres, au lieu d'une fausse erreur de surcharge.
+- Nom « Path of All 2 » dans la fenêtre et l'en-tête du chat.
+- Journal du serveur dans `backend\data\server.log`, pour diagnostiquer les problèmes.
+
+---
+
+## v2.0.1
 
 **Correctif d'installation** : sur certains PC, le Setup.exe s'arrêtait à « Préparation de Python » avec le message `error: subprocess-exited-with-error`. Un des paquets Python n'était fourni que sous forme de source à compiler, impossible sans connexion ni outils de compilation. Tous les paquets sont maintenant fournis prêts à installer, et la fabrication vérifie une installation hors ligne complète avant de publier.
 

@@ -434,6 +434,19 @@ def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 5.0) -> 
         return None
 
 
+# LOCAL PATCH 2.0.2: identity of this installation, compared with the server's /api/health
+APP_ROOT_ID = os.path.normcase(os.path.abspath(str(BACKEND_DIR.parent))).rstrip("\\/")
+
+
+def _is_own_server(port: int, timeout: float = 1.0) -> bool:
+    """True only for a server of THIS installation (not the dev copy or another install)."""
+    health = _http_get_json(f"http://127.0.0.1:{port}/api/health", timeout=timeout)
+    if not health or health.get("status") != "ok":
+        return False
+    root = str(health.get("app_root") or "")
+    return bool(root) and os.path.normcase(root).rstrip("\\/") == APP_ROOT_ID
+
+
 def _resolve_server_port(explicit_port: int | None = None) -> int:
     """Find a running Path of Assistant server (saved port or 8765..8775), else first free port."""
     import socket
@@ -457,7 +470,7 @@ def _resolve_server_port(explicit_port: int | None = None) -> int:
             candidates.append(p)
 
     for p in candidates:
-        if _http_get_json(f"http://127.0.0.1:{p}/api/overlay/state", timeout=0.8):
+        if _is_own_server(p, timeout=0.8):
             return p
 
     for p in range(8765, 8776):
@@ -475,8 +488,8 @@ def _resolve_server_port(explicit_port: int | None = None) -> int:
 def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
     """Start local FastAPI server if not already listening on 127.0.0.1:<port> with overlay support."""
     overlay_state_url = f"http://127.0.0.1:{port}/api/overlay/state"
-    if _http_get_json(overlay_state_url, timeout=1.5):
-        logger.info("Reusing existing Path of Assistant server on port %d.", port)
+    if _is_own_server(port, timeout=1.5) and _http_get_json(overlay_state_url, timeout=1.5):
+        logger.info("Reusing existing Path of All 2 server on port %d.", port)
         return None
 
     logger.info("Starting local Path of Assistant server on port %d...", port)
@@ -493,11 +506,17 @@ def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
         if candidate.is_file():
             python_exe = str(candidate)
 
+    # LOCAL PATCH 2.0.2: the server's messages go to backend/data/server.log
+    server_log: Any = subprocess.DEVNULL
+    try:
+        server_log = open(BACKEND_DIR / "data" / "server.log", "w", encoding="utf-8")  # noqa: SIM115
+    except OSError:
+        pass
     proc = subprocess.Popen(
         [python_exe, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(BACKEND_DIR),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=server_log,
+        stderr=server_log,
         creationflags=creation_flags,
     )
 
@@ -1286,8 +1305,10 @@ def main() -> None:
         webview.start(_on_started, gui=gui_backend, debug=args.debug)
     finally:
         controller.stop()
-        if server_proc is not None and server_proc.poll() is None:
-            server_proc.terminate()
+        # LOCAL PATCH 2.0.2: the server is left running when the overlay closes. The main app
+        # window shares it, and stopping it there broke every page of the app ("Failed to
+        # fetch"). stop_app.ps1 (Start menu: "Arreter Path of All 2") stops it.
+        del server_proc
 
 
 if __name__ == "__main__":

@@ -85,6 +85,34 @@ def _linux_pob2_candidates() -> list[Path]:
     return candidates
 
 
+# LOCAL PATCH: all-in-one installer - where the Setup.exe puts its Path of Building 2
+BUNDLED_POB2_DIR = Path(__file__).resolve().parents[3] / "pob2"
+_POB2_EXE_IN_REPO = "Path{space}of{space}Building-PoE2.exe"
+_POB2_EXE = "Path of Building-PoE2.exe"
+
+
+def prepare_bundled_pob2(pob2_dir: Path | None = None) -> None:
+    """LOCAL PATCH 2.0.2: make the bundled PoB2 behave like an installed one.
+
+    Without ``installed.cfg`` PoB2 runs as a portable copy and saves builds in its own folder,
+    where the app never looks; with it, builds go to Documents/Path of Building (PoE2) like
+    the official installer's. The program also gets its real name (the source tree spells
+    the spaces as ``{space}``). Installers from 2.0.2 do this themselves; this fixes 2.0.1.
+    """
+    pob2_dir = pob2_dir or BUNDLED_POB2_DIR
+    try:
+        if not (pob2_dir / "Launch.lua").is_file():
+            return
+        marker = pob2_dir / "installed.cfg"
+        if not marker.exists():
+            marker.write_text("", encoding="utf-8")
+        old_exe, new_exe = pob2_dir / _POB2_EXE_IN_REPO, pob2_dir / _POB2_EXE
+        if old_exe.is_file() and not new_exe.exists():
+            old_exe.rename(new_exe)
+    except OSError:
+        logger.warning("Could not prepare the bundled Path of Building 2 in %s", pob2_dir, exc_info=True)
+
+
 def find_pob2_install() -> Path | None:
     """Locate a Path of Building 2 install (Windows PoB2, Linux Rusty PoB / Flatpak / Wine, or custom)."""
     candidates: list[Path] = []
@@ -113,7 +141,7 @@ def find_pob2_install() -> Path | None:
 
     # LOCAL PATCH: all-in-one installer - the Path of Building 2 shipped with the app, used when the
     # player has no PoB2 of their own (their own one comes first: it updates itself)
-    candidates.append(Path(__file__).resolve().parents[3] / "pob2")
+    candidates.append(BUNDLED_POB2_DIR)
     for path in candidates:
         if _is_valid_pob2_dir(path):
             return path
