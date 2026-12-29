@@ -1,4 +1,14 @@
-## Path of All 2 — v2.0.0
+## Path of All 2 — v2.0.1
+
+**Correctif d'installation** : sur certains PC, le Setup.exe s'arrêtait à « Préparation de Python » avec le message `error: subprocess-exited-with-error`. Un des paquets Python n'était fourni que sous forme de source à compiler, impossible sans connexion ni outils de compilation. Tous les paquets sont maintenant fournis prêts à installer, et la fabrication vérifie une installation hors ligne complète avant de publier.
+
+Si l'installation de la v2.0.0 a échoué chez toi : lance simplement ce nouveau Setup.exe, au même endroit. Il répare l'installation existante.
+
+Accents corrigés dans les messages de l'installateur.
+
+---
+
+## v2.0.0
 
 Première version tout-en-un : un seul `PathOfAll2-Setup.exe`, rien d'autre à installer (Python, Path of Building 2 et l'interface sont inclus).
 

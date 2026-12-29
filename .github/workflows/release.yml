@@ -62,7 +62,17 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip download -r backend/requirements.txt -d "$env:RUNNER_TEMP\wheels"
+          # pip wheel (and not pip download): packages only published as source (proxy_tools,
+          # needed by pywebview) are built into wheels here, because the installer has no
+          # network and no build tools.
+          python -m pip wheel -r backend/requirements.txt -w "$env:RUNNER_TEMP\wheels"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $bad = Get-ChildItem "$env:RUNNER_TEMP\wheels" -Exclude *.whl
+          if ($bad) { Write-Host "Not a wheel: $($bad.Name -join ', ')"; exit 1 }
+          # Same install as premier-lancement.ps1 on a player's PC: clean Python, no network
+          & "$env:RUNNER_TEMP\python-clean\python.exe" -m venv "$env:RUNNER_TEMP\venv-test"
+          & "$env:RUNNER_TEMP\venv-test\Scripts\python.exe" -m pip install --no-index --disable-pip-version-check --find-links "$env:RUNNER_TEMP\wheels" -r backend/requirements.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "Offline install from the wheels failed"; exit 1 }
           python -m pip install -r backend/requirements.txt
           cd backend
           python -m pytest -q

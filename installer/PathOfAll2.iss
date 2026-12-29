@@ -1,9 +1,9 @@
-; Path of All 2 - installateur Windows tout-en-un (Inno Setup 6)
+﻿; Path of All 2 - installateur Windows tout-en-un (Inno Setup 6)
 ; Python, paquets Python, interface et Path of Building 2 inclus : rien d'autre à installer.
 ; Construit par .github/workflows/release.yml avec /DMyAppVersion=... /DSourceDir=...
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.0"
+  #define MyAppVersion "2.0.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\stage\PathOfAll2"
