@@ -1,4 +1,11 @@
-## Path of All 2 — v2.0.3
+## Path of All 2 — v2.0.4
+
+- **« Incorrect padding » en cliquant sur Importer** : avec un build chargé par Synchro PoB2, la barre affiche `pob2-local://<nom du build>`. Importer relit maintenant ce build enregistré au lieu d'échouer.
+- Un texte qui n'est pas un code PoB2 donne un message clair : quoi coller (code d'export, lien pobb.in, guide Mobalytics) ou utiliser Synchro PoB2.
+
+---
+
+## v2.0.3
 
 - **Les nouvelles versions s'annoncent à l'accueil** : un message en haut de l'appli, avec « Mettre à jour maintenant » (vérification de la signature, installation, redémarrage), « Voir les nouveautés » et « Plus tard ». La croix le masque jusqu'à la version suivante.
 - Mise à jour plus fiable : l'ancien serveur est toujours arrêté et le nouveau revient à la même adresse, la fenêtre se recharge toute seule.

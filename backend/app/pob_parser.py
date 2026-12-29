@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import logging
 import math
@@ -148,6 +149,13 @@ async def _resolve_raw_code(code_or_url: str) -> tuple[str, str]:
     return raw, ""
 
 
+NOT_A_POB_CODE_MESSAGE = (
+    "Ce texte n'est pas un code PoB2. Colle le code d'export de Path of Building 2 "
+    "(Import/Export Build > Generate), un lien pobb.in ou l'adresse d'un guide Mobalytics. "
+    "Pour un build enregistré dans PoB2, utilise plutôt « Synchro PoB2 »."
+)
+LOCAL_BUILD_PREFIX = "pob2-local://"
+
 MAX_DECOMPRESSED_XML_BYTES = 20 * 1024 * 1024  # 20MB is far beyond any real PoB2 build
 
 
@@ -164,12 +172,15 @@ def decode_pob_xml(raw_code: str) -> str:
         b64 += "=" * (4 - pad)
 
     try:
-        compressed = base64.b64decode(b64)
+        compressed = base64.b64decode(b64, validate=True)
         decompressor = zlib.decompressobj()
         xml_bytes = decompressor.decompress(compressed, MAX_DECOMPRESSED_XML_BYTES)
         if decompressor.unconsumed_tail:
             raise ValueError("The PoB2 code is too large and was rejected.")
         return xml_bytes.decode("utf-8", errors="replace")
+    except (binascii.Error, zlib.error) as exc:
+        # LOCAL PATCH 2.0.3: a readable message instead of "Incorrect padding"
+        raise ValueError(NOT_A_POB_CODE_MESSAGE) from exc
     except ValueError:
         raise
     except Exception as exc:
@@ -1167,6 +1178,19 @@ async def rebuild_build_from_xml(xml_text: str, previous: dict[str, Any]) -> dic
 
 
 async def import_pob2_build(code_or_url: str) -> dict[str, Any]:
+    # LOCAL PATCH 2.0.3: the address bar shows "pob2-local://<name>" for a build loaded with
+    # Synchro PoB2; pressing Importer with it re-reads that saved build instead of failing.
+    text = (code_or_url or "").strip()
+    if text.lower().startswith(LOCAL_BUILD_PREFIX):
+        name = text[len(LOCAL_BUILD_PREFIX):].strip()
+        match = next((b for b in find_local_pob2_builds() if b["name"] == name), None)
+        if match is None:
+            raise ValueError(
+                f"Le build « {name} » est introuvable dans tes sauvegardes PoB2 "
+                "(Documents\\Path of Building (PoE2)\\Builds). Enregistre-le dans PoB2 (Ctrl+S), "
+                "puis utilise « Synchro PoB2 »."
+            )
+        return await import_local_pob2_xml(match["path"])
     raw_code, source_url = await _resolve_raw_code(code_or_url)
     xml_text = decode_pob_xml(raw_code)
     parsed = parse_pob_xml(xml_text, source_url=source_url)
